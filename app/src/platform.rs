@@ -1,8 +1,21 @@
 //! What the desktop offers: dark mode, accent colour, whether it blurs behind windows, the clipboard.
 use std::process::{Command, Stdio};
 
+/// A command for a program that runs in the background. On Windows it gets no console window: Cove is a GUI app,
+/// and each console program it starts would otherwise flash one up.
+pub fn bg(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 fn out(cmd: &str, args: &[&str]) -> Option<String> {
-    let o = Command::new(cmd).args(args).stderr(Stdio::null()).output().ok()?;
+    let o = bg(cmd).args(args).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -125,7 +138,7 @@ pub fn copy(text: &str) -> bool {
         &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["-ib"])]
     };
     for (c, a) in cmds {
-        if let Ok(mut ch) = Command::new(c).args(*a).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        if let Ok(mut ch) = bg(c).args(*a).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             use std::io::Write;
             if let Some(mut i) = ch.stdin.take() {
                 let _ = i.write_all(text.as_bytes());
@@ -153,7 +166,7 @@ pub fn mono_font() -> String {
     if cfg!(windows) {
         return "Consolas".into();
     }
-    std::process::Command::new("fc-match")
+    bg("fc-match")
         .args(["-f", "%{family[0]}", "monospace"])
         .output()
         .ok()

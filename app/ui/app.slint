@@ -11,6 +11,8 @@ export struct Fact { title: string, value: string, sub: string, warn: bool }
 export struct Group { title: string, items: [ProjectItem] }
 export struct Coll { name: string, count: int, hue: int }
 export struct SessionItem { id: string, title: string, sub: string }
+// a Ctrl+K row: kind is Project | Action | Command | Session | Chat; a project or session shows its squircle
+export struct PalRow { kind: string, title: string, sub: string, icon: string, item: ProjectItem, has-item: bool }
 export struct Msg { text: string, user: bool, blocks: [Block], meta: string }
 export struct ScanItem { path: string, collection: string }
 export struct ChatItem { id: string, title: string, when: string }
@@ -150,6 +152,12 @@ component Field inherits Text {
     font-weight: 600;
 }
 
+// a settings row's label: one fixed width, so the controls of every section line up
+component Label inherits Field {
+    width: 120px;
+    vertical-alignment: center;
+}
+
 export component AppWindow inherits Window {
     title: "Cove";
     icon: @image-url("../../assets/cove.svg");
@@ -267,6 +275,27 @@ export component AppWindow inherits Window {
     in property <bool> proj-github;
     in property <bool> proj-notes;
     in property <bool> proj-loading;
+    in property <int> proj-todo-more;        // open to-dos beyond those listed
+    in property <bool> proj-can-add;         // it has a roadmap note to add to-dos to
+    in property <[Fact]> proj-health;        // git, last commit, running, GitHub, size
+    in property <[SessionItem]> proj-servers; // id = the local URL
+    in property <[SessionItem]> proj-prs;     // id = the pull request's URL
+    in property <bool> proj-restore;         // REINSTALL.md: its environment was removed
+    in property <[DeskRow]> unsaved;         // projects with work not committed or not pushed
+    in property <bool> titles-on;
+    in property <bool> notify-on;
+    // Ctrl+K
+    in-out property <bool> pal-open;
+    in-out property <string> pal-query;
+    in property <[PalRow]> pal-rows;
+    in-out property <int> pal-sel;
+    callback pal-changed(string);
+    callback pal-run(int);
+    callback what-next();
+    callback open-url(string);               // a GitHub or localhost link Cove found
+    callback tick-todo(int);
+    callback add-todo(string);
+    callback restore-project();
     // settings page
     in property <[string]> agent-names;
     in property <[color]> agent-colors;  // one per name: each agent has its own colour
@@ -425,6 +454,21 @@ export component AppWindow inherits Window {
     changed sys-dark => { Palette.color-scheme = sys-dark ? ColorScheme.dark : ColorScheme.light; }
     init => { narrow = self.width < 900px; Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; focus-input(); }
 
+    // a still glow of the accent behind everything: depth without motion (drawn once, never animated)
+    Rectangle {
+        width: Math.max(root.width, root.height) * 1.3;
+        height: self.width;
+        x: root.width * 0.62 - self.width / 2;
+        y: -self.height * 0.62;
+        background: @radial-gradient(circle, Theme.accent.with-alpha(Theme.dark ? 0.26 : 0.15) 0%, Theme.accent.with-alpha(0) 68%);
+    }
+    Rectangle {
+        width: Math.max(root.width, root.height) * 1.1;
+        height: self.width;
+        x: -self.width * 0.5;
+        y: root.height - self.height * 0.42;
+        background: @radial-gradient(circle, #c77dff.with-alpha(Theme.dark ? 0.15 : 0.09) 0%, #c77dff.with-alpha(0) 66%);
+    }
     keys := FocusScope {
         capture-key-pressed(e) => {
             if e.text == Key.Escape {
@@ -459,7 +503,8 @@ export component AppWindow inherits Window {
             if e.modifiers.control && e.text == "3" { root.go("home", ""); root.scroll-section("activity"); return accept; }
             if e.modifiers.control && e.text == "4" { root.go("home", ""); root.scroll-section("list"); return accept; }
             if e.modifiers.control && e.text == "," { root.go("settings", ""); return accept; }
-            if e.modifiers.control && (e.text == "k" || e.text == "f") { if page == "home" { root.scroll-section("home"); } search.focus(); return accept; }
+            if e.modifiers.control && e.text == "k" { pal-query = ""; pal-sel = 0; root.pal-changed(""); pal-open = true; return accept; }
+            if e.modifiers.control && e.text == "f" { if page == "home" { root.scroll-section("home"); } search.focus(); return accept; }
             if e.modifiers.control && e.text == "b" { root.toggle-side(); return accept; }
             if !search.has-focus && !new-open && e.text == "/" { focus-input(); return accept; }
             reject
@@ -721,7 +766,7 @@ export component AppWindow inherits Window {
                                     orb-slot := Rectangle { height: 400px; }
                                     VerticalLayout {
                                         spacing: 4px;
-                                        Text { text: greeting; color: Theme.ink; font-size: 30px; font-weight: 700; horizontal-alignment: center; }
+                                        Text { text: greeting; color: Theme.ink; font-size: 30px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
                                         Text { text: desk-sub; color: Theme.soft; font-size: Theme.t-lead; horizontal-alignment: center; wrap: word-wrap; }
                                     }
                                     // the search bar rests here on the desk; it is drawn by the overlay below
@@ -758,12 +803,13 @@ export component AppWindow inherits Window {
                                         cache-rendering-hint: true;
                                         spacing: 8px;
                                         Text { text: "Pick up where you left off"; color: Theme.faint; font-size: Theme.t-small; horizontal-alignment: center; }
-                                        HorizontalLayout {
+                                        // four in a row; two rows of two when the window is narrow
+                                        FlexboxLayout {
                                             alignment: center;
                                             spacing: 8px;
                                             for c in recent-chips: Rectangle {
                                                 height: 44px;
-                                                width: Math.min(Math.min(230px, (mid.width - 24px) / 4), chip-lay.preferred-width);
+                                                width: Math.min(Math.min(230px, (mid.width - 24px) / (mid.width < 640px ? 2 : 4)), chip-lay.preferred-width);
                                                 border-radius: 22px;
                                                 background: chip-ta.has-hover ? Theme.panel-hi : Theme.panel;
                                                 border-width: 1px;
@@ -787,12 +833,16 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    HorizontalLayout {
+                                    // wraps onto more lines when the window is narrow
+                                    FlexboxLayout {
                                         cache-rendering-hint: true;
+                                        alignment: stretch;
+                                        cross-axis-alignment: stretch; // cards in a row share one height
                                         spacing: 12px;
                                         padding-top: 6px;
                                         Widget {
                                             horizontal-stretch: 1;
+                                            min-width: 240px;
                                             title: "Today";
                                             icon: Icons.sun;
                                             tint: #ffcf33;
@@ -802,10 +852,15 @@ export component AppWindow inherits Window {
                                                 alignment: start;
                                                 Text { text: desk-date; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; wrap: word-wrap; }
                                                 if today-line != "": Text { text: today-line; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
+                                                Rectangle { height: 8px; }
+                                                HorizontalLayout {
+                                                    alignment: start;
+                                                    Btn { text: "What should I do next?"; icon: Icons.spark; tip: "Ask with your projects, to-dos and deadlines in mind"; clicked => { root.what-next(); } }
+                                                }
                                             }
                                         }
-                                        Widget { horizontal-stretch: 1; title: "System"; icon: Icons.cpu; tint: #8e9bb0; count: false; StatList { stats: sys-stats; } }
-                                        if screen-total != "": Widget { horizontal-stretch: 1; title: "Screen time"; action: screen-total; icon: Icons.hourglass; tint: #2fcfbf; rows: screen-apps; max-rows: 3; }
+                                        Widget { horizontal-stretch: 1; min-width: 200px; title: "System"; icon: Icons.cpu; tint: #8e9bb0; count: false; StatList { stats: sys-stats; } }
+                                        if screen-total != "": Widget { horizontal-stretch: 1; min-width: 200px; title: "Screen time"; action: screen-total; icon: Icons.hourglass; tint: #2fcfbf; rows: screen-apps; max-rows: 3; }
                                     }
                                 }
                                 left := VerticalLayout {
@@ -867,6 +922,7 @@ export component AppWindow inherits Window {
                                                 }
                                         }
                                     }
+                                    if unsaved.length > 0: Widget { title: "Unpushed work"; icon: Icons.branch; tint: #ffae3b; rows: unsaved; max-rows: 5; row-clicked(r) => { root.desk-open(r); } }
                                     if mail-on: Widget { cache-rendering-hint: true; title: "Inbox"; icon: Icons.mail; tint: #3d9bff; rows: mail; note: mail-note; action: mail-busy ? "" : "Refresh"; action-clicked => { root.refresh-mail(); } row-clicked(r) => { root.desk-open(r); } }
                                     Widget { cache-rendering-hint: true; title: "Notifications"; icon: Icons.bell; tint: #ff5c7c; rows: notifs; note: "Nothing new."; max-rows: 4; }
                                 }
@@ -968,7 +1024,7 @@ cont(n) => { root.continue-project(n); }
                                 spacing: 10px;
                                 for g in groups: VerticalLayout {
                                     spacing: 10px;
-                                    SectionHead { text: g.title; }
+                                    SectionHead { text: g.title; hue: g.items.length > 0 ? g.items[0].hue : -1; count: g.items.length; }
                                     TileGrid {
                                         items: g.items;
                                         open(n) => { root.open(n); }
@@ -1010,7 +1066,7 @@ cont(n) => { root.continue-project(n); }
                             spacing: 10px;
                             for g in list-groups: VerticalLayout {
                                 spacing: 10px;
-                                if g.title != "": SectionHead { text: g.title; }
+                                if g.title != "": SectionHead { text: g.title; hue: g.items.length > 0 ? g.items[0].hue : -1; count: g.items.length; }
                                 TileGrid {
                                     items: g.items;
                                     open(n) => { root.open(n); }
@@ -1026,51 +1082,144 @@ cont(n) => { root.continue-project(n); }
                             alignment: start;
                             Btn { text: "Back"; icon: Icons.back; clicked => { root.go("back", ""); } }
                         }
-                        if page == "project": HorizontalLayout {
-                            spacing: 16px;
-                            Squircle { hue: proj.hue; initials: proj.initials; icon: proj.icon; has-icon: proj.has-icon; size: 64px; }
+                        // the project's tile colour carries into its page: the one coloured surface here
+                        if page == "project": Rectangle {
+                            border-radius: 18px;
+                            background: @linear-gradient(135deg, Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.30 : 0.24) 0%, Theme.hue-bottom(proj.hue).with-alpha(Theme.dark ? 0.06 : 0.04) 75%);
+                            border-width: 1px;
+                            border-color: Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.30 : 0.36);
+                            drop-shadow-blur: 22px;
+                            drop-shadow-offset-y: 6px;
+                            drop-shadow-color: Theme.shadow;
+                            Rectangle { x: 18px; y: 1px; width: parent.width - 36px; height: 1px; background: Theme.top; }
                             VerticalLayout {
-                                alignment: center;
-                                spacing: 4px;
-                                Text { text: proj.name; color: Theme.ink; font-size: Theme.t-page; font-weight: 700; overflow: elide; }
+                                padding: 22px;
+                                spacing: 16px;
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Rectangle {
-                                        width: chip.preferred-width + 18px;
-                                        height: 20px;
-                                        border-radius: 10px;
-                                        background: Theme.panel;
-                                        border-width: 1px;
-                                        border-color: Theme.hair;
-                                        chip := Text { text: proj-coll; color: Theme.soft; font-size: Theme.t-small; }
+                                    spacing: 18px;
+                                    Squircle { hue: proj.hue; initials: proj.initials; icon: proj.icon; has-icon: proj.has-icon; size: 76px; drop-shadow-blur: 14px; drop-shadow-offset-y: 5px; drop-shadow-color: Theme.hue-bottom(proj.hue).with-alpha(0.35); }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 6px;
+                                        Text { text: proj.name; color: Theme.ink; font-size: Theme.t-page; font-weight: 750; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+                                            Rectangle {
+                                                y: (parent.height - 22px) / 2;
+                                                width: chip.preferred-width + 20px;
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.24 : 0.18);
+                                                chip := Text { text: proj-coll; color: Theme.ink; font-size: Theme.t-small; font-weight: 600; }
+                                            }
+                                            if proj.state != "": HorizontalLayout {
+                                                spacing: 6px;
+                                                Rectangle { y: (parent.height - 7px) / 2; width: 7px; height: 7px; border-radius: 3.5px; background: proj.state == "waiting" ? Theme.warm : proj.state == "idle" ? Theme.faint : Theme.live; }
+                                                Text { text: proj.state == "working" ? "Agent working" : proj.state == "waiting" ? "Agent needs you" : "Agent idle"; color: proj.state == "working" ? Theme.live : proj.state == "waiting" ? Theme.warm : Theme.soft; font-size: Theme.t-small; font-weight: 650; vertical-alignment: center; }
+                                            }
+                                            Text { text: proj-facts; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; overflow: elide; }
+                                        }
                                     }
-                                    Text { text: proj-facts + (proj-git == "" ? "" : "  ·  " + proj-git); color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; overflow: elide; }
+                                }
+                                if proj-desc != "": Text { text: proj-desc; color: Theme.soft; font-size: Theme.t-lead; wrap: word-wrap; }
+                                FlexboxLayout {
+                                    flex-wrap: wrap; // a narrow window puts the rest of the buttons on a second line
+                                    spacing-horizontal: 8px;
+                                    spacing-vertical: 8px;
+                                    Btn { text: "New session"; icon: Icons.plus; primary: true; clicked => { root.open(proj.idx); } }
+                                    if proj.meta != "No sessions yet": Btn { text: "Continue"; icon: Icons.resume; clicked => { root.continue-project(proj.idx); } }
+                                    for a[i] in proj-actions: Btn { text: "Run " + a; icon: Icons.play; clicked => { root.run-action(i); } }
+                                    Btn { text: "Code"; icon: Icons.code; tip: "Open in editor"; clicked => { root.tool("editor", proj.idx); } }
+                                    Btn { text: "Terminal"; icon: Icons.terminal; tip: "Terminal"; clicked => { root.tool("terminal", proj.idx); } }
+                                    Btn { text: "Files"; icon: Icons.folder; tip: "Files"; clicked => { root.tool("files", proj.idx); } }
+                                    if proj-github: Btn { text: "GitHub"; icon: Icons.globe; tip: "GitHub"; clicked => { root.tool("github", proj.idx); } }
+                                    if proj-notes: Btn { text: "Notes"; icon: Icons.notes; tip: "Notes"; clicked => { root.tool("notes", proj.idx); } }
                                 }
                             }
                         }
-                        if page == "project" && proj-desc != "": Text { text: proj-desc; color: Theme.soft; font-size: Theme.t-body; wrap: word-wrap; }
-                        if page == "project": HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Btn { text: "New session"; icon: Icons.plus; primary: true; clicked => { root.open(proj.idx); } }
-                            if proj.meta != "No sessions yet": Btn { text: "Continue"; icon: Icons.resume; clicked => { root.continue-project(proj.idx); } }
-                            for a[i] in proj-actions: Btn { text: "Run " + a; icon: Icons.play; clicked => { root.run-action(i); } }
-                            Btn { text: "Code"; icon: Icons.code; tip: "Open in editor"; clicked => { root.tool("editor", proj.idx); } }
-                            Btn { text: "Terminal"; icon: Icons.terminal; tip: "Terminal"; clicked => { root.tool("terminal", proj.idx); } }
-                            Btn { text: "Files"; icon: Icons.folder; tip: "Files"; clicked => { root.tool("files", proj.idx); } }
-                            if proj-github: Btn { text: "GitHub"; icon: Icons.globe; tip: "GitHub"; clicked => { root.tool("github", proj.idx); } }
-                            if proj-notes: Btn { text: "Notes"; icon: Icons.notes; tip: "Notes"; clicked => { root.tool("notes", proj.idx); } }
+                        if page == "project" && proj-restore: Rectangle {
+                            border-radius: 14px;
+                            background: Theme.warm.with-alpha(Theme.dark ? 0.12 : 0.10);
+                            border-width: 1px;
+                            border-color: Theme.warm.with-alpha(0.35);
+                            HorizontalLayout {
+                                padding: 12px;
+                                padding-left: 16px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Needs setup"; color: Theme.warm; font-weight: 700; }
+                                    Text { text: "REINSTALL.md lists what was removed. Run may fail until it is back."; color: Theme.soft; font-size: Theme.t-small; wrap: word-wrap; }
+                                }
+                                Btn { y: (parent.height - self.height) / 2; text: "Set it up"; tip: "Have the agent restore it"; clicked => { root.restore-project(); } }
+                            }
                         }
-                        if page == "project" && proj-todos.length > 0: SectionHead { text: proj-todo-head; }
-                        if page == "project" && proj-todos.length > 0: Panel {
+                        if page == "project" && proj-health.length > 0: Panel {
+                            height: hl.preferred-height;
+                            hl := FlexboxLayout {
+                                alignment: stretch;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                for f[i] in proj-health: FactCell { f: f; last: true; min-width: 130px; horizontal-stretch: 1; }
+                            }
+                        }
+                        if page == "project" && proj-servers.length + proj-prs.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            for s in proj-servers: ListRow { title: s.title; sub: s.sub; clicked => { root.open-url(s.id); } }
+                            for s in proj-prs: ListRow { title: s.title; sub: s.sub; clicked => { root.open-url(s.id); } }
+                        }
+                        if page == "project" && (proj-todos.length > 0 || proj-can-add): SectionHead { text: proj-todo-head; }
+                        if page == "project" && (proj-todos.length > 0 || proj-can-add): Panel {
                             VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                for t in proj-todos: HorizontalLayout {
-                                    spacing: 10px;
-                                    Rectangle { width: 6px; height: 6px; y: 6px; border-radius: 3px; background: Theme.faint; }
+                                padding: 6px;
+                                spacing: 0px;
+                                for t[i] in proj-todos: HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 12px;
+                                    // the box ticks it off in the roadmap note
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 5px;
+                                        border-width: 1.5px;
+                                        border-color: bta.has-hover ? Theme.live : Theme.faint;
+                                        background: bta.has-hover ? Theme.live.with-alpha(0.16) : transparent;
+                                        accessible-role: checkbox;
+                                        accessible-label: "Done: " + t;
+                                        accessible-action-default => { root.tick-todo(i); }
+                                        if bta.has-hover: Icon { d: Icons.check; size: 13px; weight: 2.2px; color: Theme.live; }
+                                        bta := TouchArea { mouse-cursor: pointer; clicked => { root.tick-todo(i); } }
+                                    }
                                     Text { text: t; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                                if proj-todo-more > 0: Text { x: 40px; height: 28px; text: proj-todo-more + " more in the roadmap note"; color: Theme.faint; font-size: Theme.t-small; vertical-alignment: center; }
+                                if proj-can-add: HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    spacing: 12px;
+                                    Icon { d: Icons.plus; size: 18px; weight: 1.8px; color: Theme.faint; y: (parent.height - self.height) / 2; }
+                                    Rectangle {
+                                        height: 30px;
+                                        tin := TextInput {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            vertical-alignment: center;
+                                            color: Theme.ink;
+                                            single-line: true;
+                                            selection-background-color: Theme.accent.with-alpha(0.35);
+                                            accessible-label: "Add a to-do";
+                                            accepted => { if self.text.character-count > 0 { root.add-todo(self.text); self.text = ""; } }
+                                        }
+                                        if tin.text == "": Text { width: parent.width; height: parent.height; text: "Add a to-do"; color: Theme.faint; vertical-alignment: center; }
+                                    }
                                 }
                             }
                         }
@@ -1093,14 +1242,16 @@ cont(n) => { root.continue-project(n); }
                                     spacing-horizontal: 18px;
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
-                                    Row { Field { text: "Coding agent"; vertical-alignment: center; } ComboBox { max-width: 320px; model: agent-names; current-index: agent-index; selected => { root.set-choice("agent", self.current-index); } } }
-                                    Row { Field { text: "Terminal"; vertical-alignment: center; } ComboBox { max-width: 320px; model: term-names; current-index: term-index; selected => { root.set-choice("terminal", self.current-index); } } }
-                                    Row { Field { text: "Code editor"; vertical-alignment: center; } ComboBox { max-width: 320px; model: editor-names; current-index: editor-index; selected => { root.set-choice("editor", self.current-index); } } }
-                                    Row { Field { text: "Browser"; vertical-alignment: center; } ComboBox { max-width: 320px; model: browser-names; current-index: browser-index; selected => { root.set-choice("browser", self.current-index); } } }
-                                    Row { Field { text: "File manager"; vertical-alignment: center; } ComboBox { max-width: 320px; model: files-names; current-index: files-index; selected => { root.set-choice("files", self.current-index); } } }
-                                    Row { Field { text: "Local model"; vertical-alignment: center; } LineEdit { text: local-model; placeholder-text: "Off. Ollama model, e.g. qwen3-coder (Enter)"; accepted(t) => { root.set-local-model(t); } } }
-                                    Row { Field { text: "Updates"; vertical-alignment: center; } Switch { text: "Install new versions automatically"; checked: auto-update; toggled => { root.set-flag("auto-update", self.checked); } } }
-                                    Row { Field { text: "Inbox"; vertical-alignment: center; } Switch { text: "Show unread mail and events (asks Claude Code)"; checked: mail-on; toggled => { root.set-flag("mail", self.checked); } } }
+                                    Row { Label { text: "Coding agent"; } ComboBox { max-width: 320px; model: agent-names; current-index: agent-index; selected => { root.set-choice("agent", self.current-index); } } }
+                                    Row { Label { text: "Terminal"; } ComboBox { max-width: 320px; model: term-names; current-index: term-index; selected => { root.set-choice("terminal", self.current-index); } } }
+                                    Row { Label { text: "Code editor"; } ComboBox { max-width: 320px; model: editor-names; current-index: editor-index; selected => { root.set-choice("editor", self.current-index); } } }
+                                    Row { Label { text: "Browser"; } ComboBox { max-width: 320px; model: browser-names; current-index: browser-index; selected => { root.set-choice("browser", self.current-index); } } }
+                                    Row { Label { text: "File manager"; } ComboBox { max-width: 320px; model: files-names; current-index: files-index; selected => { root.set-choice("files", self.current-index); } } }
+                                    Row { Label { text: "Local model"; } LineEdit { text: local-model; placeholder-text: "Off. Ollama model, e.g. qwen3-coder (Enter)"; accepted(t) => { root.set-local-model(t); } } }
+                                    Row { Label { text: "Updates"; } Switch { text: "Install new versions automatically"; checked: auto-update; toggled => { root.set-flag("auto-update", self.checked); } } }
+                                    Row { Label { text: "Inbox"; } Switch { text: "Show unread mail and events (asks Claude Code)"; checked: mail-on; toggled => { root.set-flag("mail", self.checked); } } }
+                                    Row { Label { text: "Windows"; } Switch { text: "Name agent windows after the project"; checked: titles-on; toggled => { root.set-flag("titles", self.checked); } } }
+                                    Row { Label { text: "Alerts"; } Switch { text: "Tell me when an agent finishes or needs me"; checked: notify-on; toggled => { root.set-flag("notify", self.checked); } } }
                                 }
                                 Text { text: "Local model runs Claude Code, Codex, opencode or Aider on Ollama (localhost:11434) instead of the cloud. Leave it empty to use each agent's own models."; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
                                 Text { text: update-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
@@ -1115,9 +1266,9 @@ cont(n) => { root.continue-project(n); }
                                     spacing-horizontal: 18px;
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
-                                    Row { Field { text: "Zoom"; vertical-alignment: center; } HorizontalLayout { spacing: 6px; alignment: start; Btn { text: "−"; clicked => { root.zoom(-1); } } Text { text: zoom-label; color: Theme.ink; vertical-alignment: center; min-width: 48px; horizontal-alignment: center; } Btn { text: "+"; clicked => { root.zoom(1); } } Btn { text: "Reset"; quiet: true; clicked => { root.zoom(0); } } } }
-                                    Row { Field { text: "Theme"; vertical-alignment: center; } ComboBox { max-width: 320px; model: ["System", "Light", "Dark"]; current-index: theme-index; selected => { root.set-choice("theme", self.current-index); } } }
-                                    Row { Field { text: "Glass"; vertical-alignment: center; } ComboBox { max-width: 320px; model: ["Auto", "Clear", "Frosted", "Solid"]; current-index: glass-index; selected => { root.set-choice("glass", self.current-index); } } }
+                                    Row { Label { text: "Zoom"; } HorizontalLayout { spacing: 6px; alignment: start; Btn { text: "−"; clicked => { root.zoom(-1); } } Text { text: zoom-label; color: Theme.ink; vertical-alignment: center; min-width: 48px; horizontal-alignment: center; } Btn { text: "+"; clicked => { root.zoom(1); } } Btn { text: "Reset"; quiet: true; clicked => { root.zoom(0); } } } }
+                                    Row { Label { text: "Theme"; } ComboBox { max-width: 320px; model: ["System", "Light", "Dark"]; current-index: theme-index; selected => { root.set-choice("theme", self.current-index); } } }
+                                    Row { Label { text: "Glass"; } ComboBox { max-width: 320px; model: ["Auto", "Clear", "Frosted", "Solid"]; current-index: glass-index; selected => { root.set-choice("glass", self.current-index); } } }
                                 }
                                 Text { text: platform-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
                             }
@@ -1131,14 +1282,14 @@ cont(n) => { root.continue-project(n); }
                                     spacing-horizontal: 18px;
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
-                                    Row { Field { text: "Talk back"; vertical-alignment: center; } Switch { text: "Speak replies in Chat mode"; checked: talkback; toggled => { root.set-flag("talkback", self.checked); } } }
-                                    Row { Field { text: "Voice engine"; vertical-alignment: center; } ComboBox { max-width: 320px; model: engine-names; current-index: engine-index; selected => { root.set-choice("engine", self.current-index); } } }
-                                    Row { Field { text: "Voice"; vertical-alignment: center; } ComboBox { max-width: 320px; enabled: voice-enabled; model: voice-names; current-index: voice-index; selected => { root.set-choice("voice", self.current-index); } } }
-                                    Row { Field { text: "Speed"; vertical-alignment: center; } ComboBox { max-width: 320px; model: speed-names; current-index: speed-index; selected => { root.set-choice("speed", self.current-index); } } }
-                                    Row { Field { text: ""; } HorizontalLayout { alignment: start; Btn { text: "Test voice"; icon: Icons.play; clicked => { root.test-voice(); } } } }
-                                    Row { Field { text: "Chat agent"; vertical-alignment: center; } ComboBox { max-width: 320px; model: chat-agent-names; current-index: chat-agent-index; selected => { root.chat-switch(self.current-index); } } }
-                                    Row { Field { text: "Dictation"; vertical-alignment: center; } Switch { text: "Send what you dictate automatically"; checked: auto-send; toggled => { root.set-flag("auto-send", self.checked); } } }
-                                    Row { Field { text: "Chat folder"; vertical-alignment: center; } LineEdit { text: chat-folder; placeholder-text: "~/Chats (press Enter to save)"; accepted(t) => { root.set-chat-dir(t); } } }
+                                    Row { Label { text: "Talk back"; } Switch { text: "Speak replies in Chat mode"; checked: talkback; toggled => { root.set-flag("talkback", self.checked); } } }
+                                    Row { Label { text: "Voice engine"; } ComboBox { max-width: 320px; model: engine-names; current-index: engine-index; selected => { root.set-choice("engine", self.current-index); } } }
+                                    Row { Label { text: "Voice"; } ComboBox { max-width: 320px; enabled: voice-enabled; model: voice-names; current-index: voice-index; selected => { root.set-choice("voice", self.current-index); } } }
+                                    Row { Label { text: "Speed"; } ComboBox { max-width: 320px; model: speed-names; current-index: speed-index; selected => { root.set-choice("speed", self.current-index); } } }
+                                    Row { Label { text: ""; } HorizontalLayout { alignment: start; Btn { text: "Test voice"; icon: Icons.play; clicked => { root.test-voice(); } } } }
+                                    Row { Label { text: "Chat agent"; } ComboBox { max-width: 320px; model: chat-agent-names; current-index: chat-agent-index; selected => { root.chat-switch(self.current-index); } } }
+                                    Row { Label { text: "Dictation"; } Switch { text: "Send what you dictate automatically"; checked: auto-send; toggled => { root.set-flag("auto-send", self.checked); } } }
+                                    Row { Label { text: "Chat folder"; } LineEdit { text: chat-folder; placeholder-text: "~/Chats (press Enter to save)"; accepted(t) => { root.set-chat-dir(t); } } }
                                 }
                                 Text { text: voice-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
                             }
@@ -1178,7 +1329,8 @@ cont(n) => { root.continue-project(n); }
                                 spacing: 10px;
                                 Text { text: "Keyboard"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
                                 for k in [
-                                    { key: "Ctrl + K  or  /", what: "Search or ask" },
+                                    { key: "Ctrl + K", what: "Find a project, session or command" },
+                                    { key: "Ctrl + F  or  /", what: "Search or ask" },
                                     { key: "Ctrl + 1 … 4", what: "Home, Chat, Activity, Projects" },
                                     { key: "Ctrl + ,", what: "Settings" },
                                     { key: "Ctrl + =  /  −  /  0", what: "Zoom in, out, back to 100 %" },
@@ -1227,7 +1379,20 @@ cont(n) => { root.continue-project(n); }
                             padding-bottom: 8px;
                             spacing: 10px;
                             alignment: end;
-                            if chat-msgs.length == 0: Text { text: "Ask me anything. Press the Copilot key to talk."; color: Theme.faint; horizontal-alignment: center; }
+                            if chat-msgs.length == 0: VerticalLayout {
+                                height: csv.visible-height - 8px;
+                                alignment: center;
+                                spacing: 10px;
+                                Text { text: "What are we working on?"; color: Theme.ink; font-size: Theme.t-page; font-weight: 750; horizontal-alignment: center; wrap: word-wrap; }
+                                Text { text: "Ask anything, or start from your projects. Press the Copilot key to talk."; color: Theme.soft; horizontal-alignment: center; wrap: word-wrap; }
+                                Rectangle { height: 8px; }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 8px;
+                                    Btn { text: "What should I do next?"; icon: Icons.spark; clicked => { root.submit("What should I do next?"); } }
+                                    Btn { text: "Plan my day"; icon: Icons.calendar; clicked => { root.submit("Plan my day"); } }
+                                }
+                            }
                             for m in chat-msgs: Bubble { text: m.text; user: m.user; blocks: m.blocks; meta: m.meta; copy(t) => { root.copy-text(t); } link(u) => { root.open-link(u); } speak(t) => { root.read-aloud(t); } }
                         }
                     }
@@ -1608,6 +1773,147 @@ cont(n) => { root.continue-project(n); }
                     alignment: end;
                     Btn { text: "Cancel"; clicked => { notice-open = false; } }
                     Btn { text: notice-action; primary: true; clicked => { root.notice-go(); } }
+                }
+            }
+        }
+    }
+
+    // ---- Ctrl+K: one box for projects, actions, commands, past sessions and chats
+    if pal-open: Rectangle {
+        background: rgba(0, 0, 0, Theme.dark ? 0.42 : 0.22);
+        TouchArea { clicked => { pal-open = false; focus-input(); } }
+        property <length> row-h: 48px;
+        property <length> list-h: Math.min(pal-rows.length * row-h, root.height * 0.62);
+        function close() { pal-open = false; focus-input(); }
+        // keep the picked row in view
+        function reveal() {
+            if pal-sel * row-h < -pfl.content-y { pfl.content-y = -pal-sel * row-h; }
+            if (pal-sel + 1) * row-h > -pfl.content-y + pfl.height { pfl.content-y = pfl.height - (pal-sel + 1) * row-h; }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: Math.max(24px, root.height * 0.12);
+            width: Math.min(620px, root.width - 32px);
+            height: pv.preferred-height;
+            background: Theme.solid;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.hair;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 14px;
+            drop-shadow-color: rgba(0, 0, 0, Theme.dark ? 0.45 : 0.18);
+            clip: true;
+            TouchArea { }
+            pfs := FocusScope {
+                capture-key-pressed(e) => {
+                    if e.text == Key.Escape || (e.modifiers.control && e.text == "k") { close(); return accept; }
+                    if e.text == Key.DownArrow { pal-sel = Math.min(pal-sel + 1, pal-rows.length - 1); reveal(); return accept; }
+                    if e.text == Key.UpArrow { pal-sel = Math.max(pal-sel - 1, 0); reveal(); return accept; }
+                    if e.text == Key.Return { if pal-rows.length > 0 { root.pal-run(pal-sel); } return accept; }
+                    reject
+                }
+                pv := VerticalLayout {
+                    HorizontalLayout {
+                        height: 56px;
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 12px;
+                        Icon { d: Icons.search; size: 18px; weight: 2px; color: Theme.soft; y: (parent.height - self.height) / 2; }
+                        Rectangle {
+                            pin := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text <=> pal-query;
+                                color: Theme.ink;
+                                font-size: Theme.t-lead + 2px;
+                                single-line: true;
+                                selection-background-color: Theme.accent.with-alpha(0.35);
+                                accessible-label: "Find a project, session or command";
+                                init => { self.focus(); }
+                                edited => { pal-sel = 0; pfl.content-y = 0; root.pal-changed(self.text); }
+                            }
+                            if pal-query == "": Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Find a project, a past session or a command";
+                                color: Theme.faint;
+                                font-size: Theme.t-lead + 2px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle {
+                            y: (parent.height - 22px) / 2;
+                            height: 22px;
+                            width: esc.preferred-width + 14px;
+                            border-radius: 6px;
+                            background: Theme.cell-empty;
+                            esc := Text { text: "Esc"; color: Theme.faint; font-size: 11px; font-weight: 650; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hair; }
+                    if pal-rows.length == 0: Text {
+                        height: 64px;
+                        text: "Nothing matches “" + pal-query + "”.";
+                        color: Theme.soft;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    pfl := Flickable {
+                        height: list-h;
+                        content-height: pal-rows.length * row-h;
+                        for r[i] in pal-rows: Rectangle {
+                            y: i * row-h;
+                            height: row-h;
+                            property <bool> on: i == pal-sel;
+                            background: on ? Theme.accent.with-alpha(Theme.dark ? 0.24 : 0.14) : transparent;
+                            accessible-role: button;
+                            accessible-label: r.title + ", " + r.kind;
+                            accessible-action-default => { root.pal-run(i); }
+                            rta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.pal-run(i); }
+                                moved => { pal-sel = i; }
+                            }
+                            if on: Rectangle { x: 0; width: 3px; height: parent.height; background: Theme.accent; }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 18px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 30px;
+                                    if r.has-item: Squircle { hue: r.item.hue; initials: r.item.initials; icon: r.item.icon; has-icon: r.item.has-icon; size: 30px; y: (parent.height - 30px) / 2; }
+                                    if !r.has-item: Rectangle {
+                                        y: (parent.height - 30px) / 2;
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: on ? Theme.accent.with-alpha(0.22) : Theme.cell-empty;
+                                        Icon { d: Icons.named(r.icon); size: 15px; weight: 1.8px; color: on ? Theme.accent-text : Theme.soft; }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 1px;
+                                    horizontal-stretch: 1;
+                                    Text { text: r.title; color: Theme.ink; font-size: Theme.t-body; font-weight: 600; overflow: elide; }
+                                    if r.sub != "": Text { text: r.sub; color: Theme.faint; font-size: Theme.t-small; overflow: elide; }
+                                }
+                                Text { text: on ? (r.kind == "Command" || r.kind == "Action" ? "Run" : r.kind == "Ask" ? "Send" : "Open") : r.kind; color: on ? Theme.accent-text : Theme.faint; font-size: Theme.t-small; font-weight: on ? 650 : 400; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hair; }
+                    HorizontalLayout {
+                        height: 34px;
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 16px;
+                        Text { text: "↑ ↓  move"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                        Text { text: "Enter  open"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                        Text { text: "Sessions search what you typed in them"; color: Theme.faint; font-size: 11px; vertical-alignment: center; horizontal-alignment: TextHorizontalAlignment.right; horizontal-stretch: 1; overflow: elide; }
+                    }
                 }
             }
         }

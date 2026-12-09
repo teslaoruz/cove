@@ -296,7 +296,8 @@ Inside Cove:
 
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>K</kbd> or <kbd>/</kbd> | Search or ask |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Find any project, past session, chat or command, and run it |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> or <kbd>/</kbd> | Search or ask |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>4</kbd> | Home, Chat, Activity, Projects |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>, or <kbd>Ctrl</kbd>+wheel | Zoom in, out, back to 100 % |
@@ -319,7 +320,7 @@ Use the full path, because some desktops don't search `~/.local/bin`. Replace `y
 | **GNOME** | Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts → **+**. Command: `/home/you/.local/bin/cove --listen` |
 | **KDE Plasma** | System Settings → Keyboard → Shortcuts → **Add New** → **Command or Script**. Command: `/home/you/.local/bin/cove --listen` |
 
-To bind a key that only brings Cove to the front, use `cove` without `--listen`.
+To bind a key that only brings Cove to the front, use `cove` without `--listen`. To bind one that opens the <kbd>Ctrl</kbd>+<kbd>K</kbd> finder from anywhere, use `cove --find`.
 
 **Windows.** The installer adds two Start menu shortcuts with keys that work anywhere in Windows:
 
@@ -366,6 +367,13 @@ On the **niri**, **Hyprland** and **sway** compositors, clicking a running agent
 - **One-click sessions.** Open a new session, continue the last one, or resume any past session from its first message.
 - **Your agent, your data.** Switch between Claude Code, Codex, opencode, Gemini CLI, Copilot CLI, Cursor CLI, Qwen Code, Aider and Goose at the bottom of the sidebar. Each has its own colour, and local models through Ollama work too. Session counts, recent sessions, Activity, running agents and Chat all follow the agent you pick.
 - **Live agents.** See which agents are running right now, in which project, and whether they are working or waiting for you.
+- **Told when it's your turn.** A desktop notification says when an agent has finished a long piece of work or is waiting for an answer. Click it to jump to that agent's window. Switch it off in **Settings → Alerts**.
+- **Find anything with <kbd>Ctrl</kbd>+<kbd>K</kbd>.** One box for projects, actions such as *Continue* or *Terminal*, commands, chats, and every past session by what you typed in it. Anything else goes to the assistant.
+- **Project health.** Each project page shows its git branch, changes not committed or pushed, the last commit, dev servers and Docker containers running from it, open pull requests and CI on GitHub (with the [GitHub CLI](#git-and-github)), and its size on disk. Tiles mark unpushed work and running servers, and Home lists unpushed work in one place.
+- **To-dos you can tick.** Tick a to-do on the project page, or add one, and Cove writes it to the project's roadmap note.
+- **What should I do next?** Ask on Home, in Chat or with <kbd>Ctrl</kbd>+<kbd>K</kbd>. The answer weighs your recent sessions, git state, to-dos, running agents and deadlines.
+- **Named windows.** Each agent's terminal window is titled with its project, so you can tell them apart in the taskbar and window switcher. Switch it off in **Settings → Windows**.
+- **Needs setup.** When a project's `REINSTALL.md` lists what was removed from it, its page says so, and **Set it up** has the agent restore it.
 - **Ask in plain words.** Type requests such as *"continue nebula-api"*, *"run quill"* or *"new project called atlas"*. Cove opens the right place, with your request already typed.
 - **Code and Chat.** The box on Home is for your projects: open or continue one, ask how one is going, or start a new one. **Chat** (<kbd>Ctrl</kbd>+<kbd>2</kbd>) is for longer conversations that aren't about a project, like a chatbot. Replies appear as they are written, with the agent, model and time above each one.
 - **Chat with any agent.** Pick the chat agent in Settings or with the button above the chat. When an agent hits its limit, hand the conversation to another one and carry on. **Open in terminal** continues a chat as a full agent session, and **Make it a project** turns it into a project.

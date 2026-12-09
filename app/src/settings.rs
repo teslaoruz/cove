@@ -43,6 +43,8 @@ pub struct Settings {
     pub chat_agent: String,   // agent for Chat; "" = the coding agent when it can chat, else Claude Code
     pub zoom: f32,            // page zoom, 1 = 100 %, like a browser
     pub mail: bool,           // Inbox: ask claude for unread mail and events; off until the user turns it on
+    pub window_titles: bool,  // name agent terminal windows after their project
+    pub notify: bool,         // a desktop notification when an agent finishes or needs you
 }
 
 impl Default for Settings {
@@ -74,6 +76,8 @@ impl Default for Settings {
             chat_agent: String::new(),
             sidebar_width: 236.0,
             local_model: String::new(),
+            window_titles: true,
+            notify: true,
         }
     }
 }

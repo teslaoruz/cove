@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn state_dir() -> PathBuf {
     dirs::state_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/state"))
@@ -280,7 +280,7 @@ pub fn fetch_brief() -> Result<Brief, String> {
     let claude = crate::launch::which("claude").ok_or("Mail and calendar need Claude Code with the Gmail and Google Calendar connectors.")?;
     let dir = cache_dir().join("router"); // no session files: --no-session-persistence
     let _ = fs::create_dir_all(&dir);
-    let mut ch = Command::new(claude)
+    let mut ch = crate::platform::bg(claude)
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN") // subscription login only: never bill an API key
         .args(["-p", "--model", "haiku", "--no-session-persistence", "--output-format", "json", "--permission-mode", "dontAsk", "--tools=", "--allowedTools", "mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Google_Calendar__list_events"])

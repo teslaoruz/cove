@@ -72,6 +72,11 @@ export component Widget inherits Panel {
     in property <bool> count: true;  // show how many rows there are
     callback action-clicked;
     callback row-clicked(DeskRow);
+    // the widget's colour, washing in from its icon (as a project tile does)
+    Rectangle {
+        border-radius: 14px;
+        background: @linear-gradient(155deg, root.tint.with-alpha(Theme.dark ? 0.11 : 0.09) 0%, root.tint.with-alpha(0) 48%);
+    }
     VerticalLayout {
         padding: 14px;
         padding-top: 13px;
@@ -140,6 +145,7 @@ export component Widget inherits Panel {
                 }
             }
         }
+        Rectangle { vertical-stretch: 1; } // lets a card grow to its row's height
     }
 }
 

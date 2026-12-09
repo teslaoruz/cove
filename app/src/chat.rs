@@ -81,7 +81,7 @@ pub fn delete(id: &str) -> std::io::Result<()> {
     }
     match agent().as_str() {
         "opencode" => {
-            let ok = Command::new(crate::launch::which("opencode").unwrap_or_else(|| "opencode".into())).args(["session", "delete", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            let ok = crate::platform::bg(crate::launch::which("opencode").unwrap_or_else(|| "opencode".into())).args(["session", "delete", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
             return if ok { Ok(()) } else { Err(std::io::Error::other("opencode could not delete it.")) };
         }
         "codex" => return Err(std::io::Error::other(CLAUDE_ONLY)),
@@ -239,7 +239,7 @@ pub fn send(sid: Option<&str>, text: &str, on: Partial) -> Result<(String, Strin
 
 fn send_claude(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String, String), String> {
     let claude = crate::launch::which("claude").ok_or("The chat needs Claude Code (claude) on PATH.")?;
-    let mut c = Command::new(claude);
+    let mut c = crate::platform::bg(claude);
     crate::launch::subscription_only(&mut c);
     if let Some((args, env)) = local() {
         c.args(args).envs(env); // a local model: Ollama stands in for Anthropic's API
@@ -266,7 +266,7 @@ const OPENCODE_CHAT_CONFIG: &str = r#"{"permission":{"*":"deny","bash":"deny","s
 
 fn send_opencode(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String), String> {
     let bin = crate::launch::which("opencode").ok_or("The chat needs opencode on PATH.")?;
-    let mut c = Command::new(bin);
+    let mut c = crate::platform::bg(bin);
     // --standalone: a private server, so these permission rules apply instead of the background service's own
     let mut config: serde_json::Value = serde_json::from_str(OPENCODE_CHAT_CONFIG).unwrap_or_default();
     c.args(["run", "--standalone", "--format", "json"]);
@@ -306,7 +306,7 @@ fn parse_opencode(out: &[u8]) -> Result<(String, String), String> {
 
 fn send_codex(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String), String> {
     let bin = crate::launch::which("codex").ok_or("The chat needs Codex (codex) on PATH.")?;
-    let mut c = Command::new(bin);
+    let mut c = crate::platform::bg(bin);
     // read-only sandbox; ~/Chats is not a git repository
     c.arg("exec");
     if let Some((args, _)) = local() {

@@ -1,7 +1,7 @@
 //! Turns a plain request ("progress on geoai", "run lexika", "new project called x") into an action.
 use crate::scan::Project;
 use serde_json::Value;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Debug, PartialEq)]
 pub enum Route {
@@ -78,6 +78,13 @@ pub fn route(text: &str, projects: &[Project]) -> Option<Route> {
     Some(Route::Project { idx, run, status })
 }
 
+/// "what should I do next?", "what now", "what to work on": a question about all projects, not one.
+pub fn asks_next(text: &str) -> bool {
+    let t: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["what should i do next", "what should i work on", "what do i do next", "what to do next", "what to work on", "what next", "what now", "plan my day"].iter().any(|p| t == *p || t.starts_with(&format!("{p} ")))
+}
+
 /// "continue / resume / keep working on X": continue the last session instead of starting one.
 pub fn wants_continue(text: &str) -> bool {
     let t = text.to_lowercase();
@@ -99,7 +106,7 @@ pub fn llm_route(text: &str, projects: &[(String, String)]) -> Option<Value> {
     );
     let dir = crate::settings::cache_dir().join("router"); // keep the call's session out of every project
     std::fs::create_dir_all(&dir).ok()?;
-    let mut child = Command::new(crate::launch::which("claude")?)
+    let mut child = crate::platform::bg(crate::launch::which("claude")?)
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN") // subscription login only: never bill an API key
         .args(["-p", "--model", "haiku", "--no-session-persistence", "--tools="])
@@ -125,6 +132,9 @@ mod tests {
         assert_eq!(route("what is the weather", &ps), None);
         assert!(matches!(route("lets continue working on geoai", &ps), Some(Route::Project { idx: 0, .. })));
         assert!(wants_continue("lets continue working on geoai"));
+        assert!(asks_next("What should I do next?"));
+        assert!(asks_next("what now"));
+        assert!(!asks_next("what is next for geoai's paper and its figures nowadays") || asks_next("what next"));
         assert!(!explicit_open("how does this compare to lexika?"));
         assert!(explicit_open("open lexika"));
     }

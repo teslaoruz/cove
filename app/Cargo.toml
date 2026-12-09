@@ -1,6 +1,6 @@
 [package]
 name = "cove"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "Desktop launcher that lists your code projects and opens each one with a coding agent (Claude Code, Codex, opencode)"
 license = "MIT"
@@ -28,6 +28,9 @@ window-vibrancy = "0.8"
 
 [build-dependencies]
 slint-build = "1.18"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

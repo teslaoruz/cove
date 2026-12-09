@@ -3,7 +3,7 @@
 //! The blob turns toward the pointer and bulges under it; dragging spins it (with inertia), a click sends a
 //! ripple through it; while listening or speaking, the voice swells and shakes it.
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 pub struct Orb {
     home: Vec<[f32; 3]>, // unit-sphere positions
@@ -45,7 +45,7 @@ impl Orb {
             .collect();
         // cheap deterministic randomness (no rand crate): a hashed sine per value
         let rnd = |i: usize, k: f32| ((i as f32 * 12.9898 + k * 78.233).sin() * 43758.547).fract().abs();
-        let wander = (0..n).map(|i| [rnd(i, 1.0) * 6.283, rnd(i, 2.0) * 6.283, rnd(i, 3.0) * 6.283, 0.5 + rnd(i, 4.0)]).collect();
+        let wander = (0..n).map(|i| [rnd(i, 1.0) * TAU, rnd(i, 2.0) * TAU, rnd(i, 3.0) * TAU, 0.5 + rnd(i, 4.0)]).collect();
         Orb { home, wander, look: [0.0; 2], touch: [0.5, 0.5, 0.0], level: 0.0, clock: 0.0, spin: [0.0; 2], spin_v: [0.0; 2], prev: None, burst: [0.0; 3], tint: [1.0; 3] }
     }
 

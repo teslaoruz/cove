@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// What one session file adds up to. Cached by path, size and mtime: the logs total hundreds of MB.
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -142,7 +142,7 @@ pub fn github() -> Result<(String, HashMap<String, u64>), String> {
             if crate::launch::which("gh").is_none() {
                 return Err("Install the GitHub CLI (gh) to show your GitHub contributions.".into());
             }
-            let o = Command::new("gh").args(["api", "graphql", "-f", &format!("query={GH_QUERY}")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            let o = crate::platform::bg("gh").args(["api", "graphql", "-f", &format!("query={GH_QUERY}")]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             match o {
                 Ok(o) if o.status.success() => {
                     let s = String::from_utf8_lossy(&o.stdout).into_owned();

@@ -7,9 +7,12 @@ mod asr;
 mod update;
 mod chat;
 mod desk;
+mod find;
+mod health;
 mod info;
 mod ipc;
 mod mic;
+mod notify;
 mod orb;
 mod launch;
 mod live;
@@ -79,6 +82,21 @@ struct State {
     voice_wait: bool, // a reply is about to be spoken: the voice is loading or the first piece is being made
     carry: Option<String>, // a conversation handed over from another agent, sent with the next message // the sidebar lists every chat, not just the latest
     sys: Option<(f32, u64, u64)>, // CPU %, memory used, memory total
+    health: HashMap<String, Health>, // by project root
+    remote: HashMap<String, (std::time::Instant, Result<health::Remote, String>)>, // GitHub, cached a few minutes
+    pal_keys: Vec<String>, // what each Ctrl+K row does
+    proj_raw: Vec<String>, // the project page's to-dos as written in roadmap.md
+    proj_roadmap: Option<PathBuf>,
+    sizes: HashMap<String, (u64, bool)>, // project size on disk, and whether counting stopped early
+}
+
+/// A project's state outside its sessions: git, what runs from it, whether it needs setting up.
+#[derive(Clone, Default, PartialEq)]
+struct Health {
+    git: Option<info::Git>,
+    servers: Vec<health::Server>,
+    containers: Vec<String>,
+    restore: bool, // a REINSTALL.md lists what was removed
 }
 
 /// Desk sources read off the UI thread.
@@ -184,6 +202,7 @@ impl State {
     fn item(&mut self, i: usize, slot: i32) -> ProjectItem {
         let p = self.projects[i].clone();
         let img = self.image(&p.root);
+        let h = self.health.get(&p.root).cloned().unwrap_or_default();
         ProjectItem {
             idx: i as i32,
             name: ss(&p.name),
@@ -195,6 +214,9 @@ impl State {
             state: ss(self.state_of(&p.root)),
             slot,
             pinned: self.s.pinned.contains(&p.root),
+            changed: h.git.as_ref().map(|g| g.changed as i32).unwrap_or(0),
+            ahead: h.git.as_ref().map(|g| g.ahead as i32).unwrap_or(0),
+            live: ss(h.servers.first().map(|v| format!(":{}", v.port)).or_else(|| (!h.containers.is_empty()).then(|| "Docker".to_string())).unwrap_or_default()),
         }
     }
 
@@ -219,6 +241,7 @@ fn when(ts: f64) -> String {
 
 fn refresh_home(ui: &AppWindow) {
     refresh_head(ui);
+    refresh_list(ui);
     with(|st| {
         // facts (usage lives in the sidebar meters)
         let now = chrono::Local::now();
@@ -272,7 +295,7 @@ fn refresh_home(ui: &AppWindow) {
             if let Some(i) = st.find(&sess.root) {
                 ui.set_has_cont(true);
                 ui.set_cont(st.item(i, 0));
-                let q: String = sess.title.chars().take(140).collect();
+                let q = info::clip(&sess.title, 140);
                 ui.set_cont_quote(ss(format!("“{q}”")));
                 ui.set_cont_when(ss(format!("{} · {}", scan::ago(sess.mtime), when(sess.mtime))));
             }
@@ -343,6 +366,17 @@ fn show_list(ui: &AppWindow, title: &str, filter: impl Fn(&Project) -> bool, gro
     ui.set_page(ss("list"));
 }
 
+/// Bring a list page's tiles up to date (agents, git, servers) without changing which projects it shows.
+fn refresh_list(ui: &AppWindow) {
+    if ui.get_page() != "list" {
+        return;
+    }
+    let groups: Vec<Group> = with(|st| {
+        slint::Model::iter(&ui.get_list_groups()).map(|g| Group { title: g.title.clone(), items: model(slint::Model::iter(&g.items).map(|it| if (it.idx as usize) < st.projects.len() { st.item(it.idx as usize, 0) } else { it }).collect()) }).collect()
+    });
+    ui.set_list_groups(model(groups));
+}
+
 fn search(ui: &AppWindow, q: &str) {
     if ui.get_mode() == "chat" {
         return; // chat mode: the box only talks
@@ -388,6 +422,9 @@ fn go(ui: &AppWindow, page: &str, arg: &str) {
             ui.set_page(ss("home"));
             ui.set_nav(ss("home"));
             ui.invoke_scroll_section(ss("activity"));
+            // cards above it can still be filling in (weather, mail), which moves it: aim again once they settle
+            let w = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(900), move || if let Some(ui) = w.upgrade() { if ui.get_page() == "home" { ui.invoke_scroll_section(ss("activity")) } });
         }
         "chat" => show_chat(ui),
         "settings" => {
@@ -418,34 +455,144 @@ fn show_project(ui: &AppWindow, i: usize) {
     ui.set_proj(item);
     ui.set_proj_coll(ss(coll));
     ui.set_proj_facts(ss(facts));
-    ui.set_proj_git(ss(""));
     ui.set_proj_desc(ss(&notes.desc));
     ui.set_proj_actions(model(actions));
-    ui.set_proj_todo_head(ss(format!("To do · {} open{}", notes.todo.len(), if notes.done > 0 { format!(", {} done", notes.done) } else { String::new() })));
-    ui.set_proj_todos(model(notes.todo.iter().take(10).map(ss).collect()));
+    show_todos(ui, &notes);
     ui.set_proj_github(launch::github_url(&root).is_some());
     ui.set_proj_notes(notes.dir.is_some());
     ui.set_proj_sessions(model(vec![]));
     ui.set_proj_loading(true);
     ui.set_page(ss("project"));
     ui.set_nav(ss(""));
+    show_health(ui);
     let p = with(|st| st.projects[i].clone());
     let weak = ui.as_weak();
+    // still on this project's page? (the user may have moved on while a fact loaded)
+    fn here(ui: &AppWindow, i: usize, root: &str) -> bool {
+        ui.get_page() == "project" && ui.get_proj().idx as usize == i && with(|st| st.projects.get(i).is_some_and(|p| p.root == root))
+    }
+    let (w, r) = (weak.clone(), root.clone());
     std::thread::spawn(move || {
         let sessions = scan::project_sessions(&p, 60);
         let git = info::git(&p.root);
-        let rows: Vec<(String, String, String)> = sessions.iter().map(|s| (s.id.clone(), s.title.chars().take(160).collect(), format!("{} · {}", scan::ago(s.mtime), when(s.mtime)))).collect();
-        let git = git.map(|g| format!("{} · {}{}", g.branch, if g.changed > 0 { format!("{} changed", g.changed) } else { "clean".into() }, if g.ahead > 0 { format!(", {} unpushed", g.ahead) } else { String::new() }));
-        let root = p.root.clone();
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            if ui.get_page() != "project" || ui.get_proj().idx as usize != i || with(|st| st.projects.get(i).map(|p| p.root != root).unwrap_or(true)) {
-                return;
-            }
-            ui.set_proj_git(ss(git.unwrap_or_default()));
+        let rows: Vec<(String, String, String)> = sessions.iter().map(|s| (s.id.clone(), info::clip(&s.title, 160), format!("{} · {}", scan::ago(s.mtime), when(s.mtime)))).collect();
+        let _ = w.upgrade_in_event_loop(move |ui| {
+            with(|st| st.health.entry(r.clone()).or_default().git = git);
+            if !here(&ui, i, &r) { return; }
             ui.set_proj_sessions(model(rows.into_iter().map(|(id, t, sub)| SessionItem { id: ss(id), title: ss(t), sub: ss(sub) }).collect()));
             ui.set_proj_loading(false);
+            show_health(&ui);
         });
     });
+    // GitHub (cached 5 min) and the size on disk come slower, each on its own
+    let fresh = with(|st| st.remote.get(&root).is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(300)));
+    if launch::github_url(&root).is_some() && !fresh {
+        let (w, r) = (weak.clone(), root.clone());
+        std::thread::spawn(move || {
+            let remote = health::remote(&r);
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                with(|st| st.remote.insert(r.clone(), (std::time::Instant::now(), remote)));
+                if here(&ui, i, &r) { show_health(&ui); }
+            });
+        });
+    }
+    if with(|st| !st.sizes.contains_key(&root)) {
+        let (w, r) = (weak, root);
+        std::thread::spawn(move || {
+            let size = health::size(Path::new(&r), 400_000);
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                with(|st| st.sizes.insert(r.clone(), size));
+                if here(&ui, i, &r) { show_health(&ui); }
+            });
+        });
+    }
+}
+
+/// The project page's to-dos, from its roadmap note.
+fn show_todos(ui: &AppWindow, notes: &info::Notes) {
+    ui.set_proj_todo_head(ss(if notes.todo.is_empty() && notes.done == 0 { "To do".to_string() } else { format!("To do · {} open{}", notes.todo.len(), if notes.done > 0 { format!(", {} done", notes.done) } else { String::new() }) }));
+    ui.set_proj_todos(model(notes.todo.iter().take(12).map(ss).collect()));
+    ui.set_proj_todo_more(notes.todo.len().saturating_sub(12) as i32);
+    ui.set_proj_can_add(notes.dir.is_some());
+    with(|st| { st.proj_raw = notes.raw.clone(); st.proj_roadmap = notes.roadmap(); });
+}
+
+/// Read the open project's to-dos again after Cove changed its roadmap.
+fn reload_todos(ui: &AppWindow) {
+    let Some(i) = with(|st| st.cur) else { return };
+    let notes = with(|st| { let root = st.projects[i].root.clone(); st.notes.remove(&root); st.notes(&root) });
+    show_todos(ui, &notes);
+}
+
+/// The project page's health cells and lists: git, last commit, what runs, GitHub, size.
+fn show_health(ui: &AppWindow) {
+    let Some(i) = with(|st| st.cur) else { return };
+    let fact = |t: &str, v: String, sub: String, warn: bool| Fact { title: ss(t), value: ss(v), sub: ss(sub), warn };
+    let (facts, git_line, prs, servers, restore) = with(|st| {
+        let root = st.projects[i].root.clone();
+        let h = st.health.get(&root).cloned().unwrap_or_default();
+        let mut f = vec![];
+        let mut git_line = String::new();
+        match &h.git {
+            Some(g) => {
+                let mut parts = vec![];
+                if g.changed > 0 { parts.push(format!("{} changed", g.changed)); }
+                if g.ahead > 0 { parts.push(format!("{} to push", g.ahead)); }
+                if g.behind > 0 { parts.push(format!("{} to pull", g.behind)); }
+                let state = if parts.is_empty() { "clean".to_string() } else { parts.join(" · ") };
+                git_line = format!("{} · {state}", g.branch);
+                f.push(fact("Git", g.branch.clone(), state, g.changed > 0 || g.ahead > 0));
+                if let Some((t, subject)) = &g.last {
+                    f.push(fact("Last commit", scan::ago(*t), subject.clone(), false));
+                }
+            }
+            None => f.push(fact("Git", "No repository".into(), String::new(), false)),
+        }
+        let run: Vec<String> = h.servers.iter().map(|s| format!(":{}", s.port)).chain(h.containers.iter().cloned()).collect();
+        let names: Vec<String> = h.servers.iter().map(|s| s.name.clone()).collect();
+        f.push(fact("Running", if run.is_empty() { "Nothing".into() } else { run.join("  ") }, if run.is_empty() { "No dev server".into() } else if h.containers.is_empty() { names.join(", ") } else { "Docker".into() }, false));
+        let mut prs = vec![];
+        if launch::github_url(&root).is_some() {
+            f.push(match st.remote.get(&root).map(|r| &r.1) {
+                None => fact("GitHub", "…".into(), "Checking".into(), false),
+                Some(Err(e)) => fact("GitHub", "—".into(), e.clone(), false),
+                Some(Ok(r)) => {
+                    prs = r.prs.iter().map(|(n, t, u)| SessionItem { id: ss(u), title: ss(format!("#{n}  {t}")), sub: ss("Open pull request") }).collect();
+                    let ci = r.ci.as_ref().map(|(state, name, _)| format!("CI {state}{}", if name.is_empty() { String::new() } else { format!(" · {name}") })).unwrap_or_else(|| "No CI runs".into());
+                    fact("GitHub", if r.prs.is_empty() { "No open PRs".into() } else { plural(r.prs.len(), "open PR") }, ci, r.ci.as_ref().is_some_and(|c| c.0 == "failing"))
+                }
+            });
+        }
+        f.push(match st.sizes.get(&root) {
+            Some((b, capped)) => fact("Size", format!("{}{}", if *capped { "over " } else { "" }, health::bytes(*b)), "on disk".into(), false),
+            None => fact("Size", "…".into(), "Measuring".into(), false),
+        });
+        let servers = h.servers.iter().map(|s| SessionItem { id: ss(format!("http://localhost:{}", s.port)), title: ss(format!("{} on :{}", s.name, s.port)), sub: ss("Open in the browser") }).collect::<Vec<_>>();
+        (f, git_line, prs, servers, h.restore)
+    });
+    ui.set_proj_health(model(facts));
+    ui.set_proj_git(ss(git_line));
+    ui.set_proj_prs(model(prs));
+    ui.set_proj_servers(model(servers));
+    ui.set_proj_restore(restore);
+}
+
+/// An agent finished or needs you: a desktop notification; clicking it brings up the agent's window.
+fn agent_event(a: &live::Agent, e: notify::Event) {
+    let (on, name) = with(|st| (st.s.notify, st.find(&a.root).map(|i| st.projects[i].name.clone())));
+    let (true, Some(name)) = (on, name) else { return };
+    let tool = launch::label(&a.tool);
+    let (title, body) = match e {
+        notify::Event::Finished => (format!("{name} is done"), format!("{tool} finished. Your turn.")),
+        notify::Event::NeedsYou => (format!("{name} needs you"), format!("{tool} is waiting for an answer.")),
+    };
+    let win = a.window.clone();
+    notify::send(&title, &body, move || { if let Some(w) = win { live::focus(&w); } });
+}
+
+/// Links Cove itself found (GitHub pull requests, a local dev server), as opposed to links in replies.
+fn trusted_url(u: &str) -> bool {
+    u.starts_with("https://github.com/") || u.starts_with("http://localhost:")
 }
 
 fn refresh_settings(ui: &AppWindow) {
@@ -493,6 +640,8 @@ fn refresh_settings(ui: &AppWindow) {
     ui.set_auto_send(s.auto_send);
     ui.set_auto_update(s.auto_update);
     ui.set_mail_on(s.mail);
+    ui.set_titles_on(s.window_titles);
+    ui.set_notify_on(s.notify);
     ui.set_os_keys(ss(if cfg!(windows) {
         "Anywhere in Windows: Ctrl+Alt+F9 opens Cove, Ctrl+Alt+F10 starts listening. To change them, open the Cove shortcut in the Start menu folder, then Properties › Shortcut key."
     } else {
@@ -504,7 +653,7 @@ fn refresh_settings(ui: &AppWindow) {
         format!("Version {}. This copy was not installed with the installer, so it does not update itself.", update::VERSION)
     }));
     ui.set_chat_folder(ss(&s.chat_dir));
-    ui.set_voice_note(ss(&voice_note(kokoro)));
+    ui.set_voice_note(ss(voice_note(kokoro)));
     ui.set_theme_index(THEMES.iter().position(|t| *t == s.theme).unwrap_or(0) as i32);
     ui.set_glass_index(GLASS.iter().position(|t| *t == s.glass).unwrap_or(0) as i32);
     ui.set_vault(ss(&s.vault));
@@ -647,7 +796,7 @@ fn msg(text: &str, user: bool, meta: &str) -> Msg {
 /// A command run while Handy is not running becomes Handy itself and never exits, so Handy is started
 /// first, and no command is waited on for more than 5 s.
 fn handy(cmds: &[&'static str]) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let cmds = cmds.to_vec();
     std::thread::spawn(move || {
         let running = sysinfo::System::new().ok().is_none_or(|mut sys| {
@@ -655,11 +804,11 @@ fn handy(cmds: &[&'static str]) {
             sys.processes().values().any(|p| p.name() == "handy")
         });
         if !running {
-            let _ = Command::new("handy").arg("--start-hidden").stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            let _ = crate::platform::bg("handy").arg("--start-hidden").stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             std::thread::sleep(Duration::from_secs(3));
         }
         for c in cmds {
-            let Ok(mut ch) = Command::new("handy").arg(c).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
+            let Ok(mut ch) = crate::platform::bg("handy").arg(c).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return };
             for _ in 0..50 {
                 if !matches!(ch.try_wait(), Ok(None)) { break; }
                 std::thread::sleep(Duration::from_millis(100));
@@ -738,6 +887,9 @@ fn ask(ui: &AppWindow, text: &str) {
             }
             return;
         }
+    }
+    if router::asks_next(text) {
+        return what_next(ui, text);
     }
     say_user(text);
     if ui.get_mode() == "chat" {
@@ -886,6 +1038,177 @@ fn tool(ui: &AppWindow, kind: &str, i: usize) {
     }
 }
 
+// ---- Ctrl+K ------------------------------------------------------------------------
+
+/// Commands the palette offers: (title, words it also answers to, icon name, key).
+const COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("What should I do next?", "plan suggest", "spark", "next"),
+    ("New project", "create make", "plus", "new"),
+    ("New chat", "ask talk", "chat", "chat"),
+    ("All projects", "list grid", "grid", "list"),
+    ("Activity", "stats heatmap", "chart", "activity"),
+    ("Settings", "preferences options", "sliders", "settings"),
+    ("Dark theme", "night", "moon", "theme:2"),
+    ("Light theme", "day", "sun", "theme:1"),
+    ("System theme", "auto", "sun", "theme:0"),
+    ("Show or hide the sidebar", "collapse expand", "sidebar", "side"),
+    ("Check for updates", "version upgrade", "refresh", "update"),
+];
+
+/// Fill the palette for `q`: projects, then actions on the best one, commands, sessions where `q` was typed, chats.
+fn palette(ui: &AppWindow, q: &str) {
+    let ql = q.trim().to_lowercase();
+    if ql.is_empty() && find::stale() {
+        let ps = with(|st| st.projects.clone());
+        std::thread::spawn(move || find::refresh(&ps)); // sessions written since the last look
+    }
+    let mut rows: Vec<(PalRow, String)> = vec![];
+    let none = ProjectItem::default();
+    let pal = |kind: &str, title: String, sub: String, icon: &str, item: Option<ProjectItem>| PalRow { kind: ss(kind), title: ss(title), sub: ss(sub), icon: ss(icon), has_item: item.is_some(), item: item.unwrap_or_else(|| none.clone()) };
+    with(|st| {
+        let mut ps: Vec<(u32, f64, usize)> = (0..st.projects.len())
+            .filter_map(|i| {
+                let p = &st.projects[i];
+                let sc = if ql.is_empty() { u32::from(p.sessions > 0) } else { find::score(&p.name.to_lowercase(), &ql) };
+                (sc > 0).then_some((sc, p.last, i))
+            })
+            .collect();
+        ps.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+        for (_, _, i) in ps.iter().take(if ql.is_empty() { 4 } else { 6 }) {
+            let it = st.item(*i, 0);
+            let sub = [it.meta.to_string(), st.health.get(&st.projects[*i].root).and_then(|h| h.git.as_ref()).map(|g| if g.changed > 0 { format!("{} changed", g.changed) } else { String::new() }).unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+            rows.push((pal("Project", it.name.to_string(), sub, "", Some(it)), format!("p:{i}")));
+        }
+        if let (false, Some(&(_, _, i))) = (ql.is_empty(), ps.first()) {
+            let name = st.projects[i].name.clone();
+            let agent = launch::label(&st.s.agent).to_string();
+            if st.projects[i].sessions > 0 { rows.push((pal("Action", format!("Continue {name}"), format!("The last session, in {agent}"), "resume", None), format!("c:{i}"))); }
+            rows.push((pal("Action", format!("New session in {name}"), agent.clone(), "plus", None), format!("n:{i}")));
+            rows.push((pal("Action", format!("Terminal in {name}"), String::new(), "terminal", None), format!("t:{i}")));
+            rows.push((pal("Action", format!("Open {name} in the editor"), String::new(), "code", None), format!("e:{i}")));
+        }
+        for (title, words, icon, key) in COMMANDS {
+            let hay = format!("{} {words}", title.to_lowercase());
+            if ql.is_empty() && !matches!(*key, "next" | "new" | "chat" | "settings") { continue; }
+            if !ql.is_empty() && find::score(&hay, &ql) == 0 { continue; }
+            rows.push((pal("Command", title.to_string(), String::new(), icon, None), format!("a:{key}")));
+        }
+        if !ql.is_empty() {
+            for (bin, label) in launch::AGENTS.iter().filter(|a| a.0 != st.s.agent && launch::which(a.0).is_some()) {
+                if find::score(&format!("use {} agent", label.to_lowercase()), &ql) > 0 {
+                    rows.push((pal("Command", format!("Use {label}"), "Coding agent".into(), "terminal", None), format!("a:agent:{bin}")));
+                }
+            }
+        }
+    });
+    for (doc, snip) in find::sessions(&ql, 6) {
+        let Some(i) = with(|st| st.find(&doc.root)) else { continue };
+        let it = with(|st| st.item(i, 0));
+        rows.push((pal("Session", format!("{} · {}", it.name, scan::ago(doc.mtime)), snip, "", Some(it)), format!("s:{i}:{}", doc.id)));
+    }
+    if ql.chars().count() >= 2 {
+        for (id, title, mt) in chat::list(200).into_iter().filter(|c| c.1.to_lowercase().contains(&ql)).take(4) {
+            rows.push((pal("Chat", title, scan::ago(mt), "chat", None), format!("h:{id}")));
+        }
+    }
+    rows.truncate(15);
+    if !ql.is_empty() {
+        // anything else is a question for the assistant
+        rows.push((pal("Ask", format!("Ask: {}", q.trim()), "Send it, as the ask bar does".into(), "chat", None), format!("q:{}", q.trim())));
+    }
+    with(|st| st.pal_keys = rows.iter().map(|r| r.1.clone()).collect());
+    ui.set_pal_rows(model(rows.into_iter().map(|r| r.0).collect()));
+    ui.set_pal_sel(0);
+}
+
+fn open_palette(ui: &AppWindow) {
+    ui.set_pal_query(ss(""));
+    palette(ui, "");
+    ui.set_pal_open(true);
+}
+
+/// Run palette row `k`.
+fn palette_run(ui: &AppWindow, k: usize) {
+    let Some(key) = with(|st| st.pal_keys.get(k).cloned()) else { return };
+    ui.set_pal_open(false);
+    let (kind, rest) = key.split_once(':').unwrap_or((&key, ""));
+    let idx = |r: &str| r.parse::<usize>().ok().filter(|i| with(|st| *i < st.projects.len()));
+    match kind {
+        "p" => if let Some(i) = idx(rest) { show_project(ui, i) },
+        "c" => if let Some(i) = idx(rest) { launch_project(ui, i, Mode::Continue) },
+        "n" => if let Some(i) = idx(rest) { launch_project(ui, i, Mode::New(None)) },
+        "t" => if let Some(i) = idx(rest) { tool(ui, "terminal", i) },
+        "e" => if let Some(i) = idx(rest) { tool(ui, "editor", i) },
+        "s" => if let Some((i, id)) = rest.split_once(':').and_then(|(i, id)| Some((idx(i)?, id))) { launch_project(ui, i, Mode::Resume(id)) },
+        "h" => open_chat(ui, rest),
+        "q" => ask(ui, rest),
+        "a" => match rest {
+            "next" => what_next(ui, "What should I do next?"),
+            "new" => { open_new(ui, "", ""); }
+            "chat" => { clear_chat(ui); show_chat(ui); }
+            "list" => go(ui, "list", ""),
+            "activity" => go(ui, "activity", ""),
+            "settings" => go(ui, "settings", ""),
+            "side" => ui.invoke_toggle_side(),
+            "update" => { go(ui, "settings", ""); ui.invoke_check_updates(); }
+            r if r.starts_with("theme:") => ui.invoke_set_choice(ss("theme"), r[6..].parse().unwrap_or(0)),
+            r if r.starts_with("agent:") => {
+                if with(|st| !st.choices.contains_key("agent")) { refresh_settings(ui); }
+                if let Some(k) = with(|st| st.choices.get("agent").and_then(|l| l.iter().position(|(b, _)| b == &r[6..]))) { ui.invoke_set_choice(ss("agent"), k as i32) }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+// ---- what next ---------------------------------------------------------------------
+
+/// Ask the chat agent what to work on, with what Cove knows: recent sessions, git, to-dos, agents, deadlines.
+fn what_next(ui: &AppWindow, question: &str) {
+    let ctx = with(next_context);
+    clear_chat(ui);
+    ui.set_mode(ss("chat"));
+    show_chat(ui);
+    say_user(question);
+    with(|st| st.carry = Some(ctx)); // sent ahead of the question, not shown
+    chat_send(ui, question);
+}
+
+fn next_context(st: &mut State) -> String {
+    let now = chrono::Local::now();
+    let mut t = format!("Context from Cove, my project launcher. Use it; do not repeat it back.\nNow: {}.\n", now.format("%A %-d %B %Y, %H:%M"));
+    let running: Vec<String> = st.agents.iter().filter_map(|a| st.find(&a.root).map(|i| format!("{} ({}, {})", st.projects[i].name, launch::label(&a.tool), a.state))).collect();
+    if !running.is_empty() {
+        t += &format!("Agents running now: {}.\n", running.join(", "));
+    }
+    t += "Projects I worked on lately, newest first:\n";
+    let mut seen: Vec<String> = vec![];
+    for sess in st.recent.clone() {
+        if seen.len() >= 8 || seen.contains(&sess.root) { continue; }
+        let Some(i) = st.find(&sess.root) else { continue };
+        seen.push(sess.root.clone());
+        let p = st.projects[i].clone();
+        let n = st.notes(&p.root);
+        let h = st.health.get(&p.root).cloned().unwrap_or_default();
+        let mut line = format!("- {}: last session {}, \"{}\"", p.name, scan::ago(sess.mtime), info::clip(&sess.title, 120));
+        if let Some(g) = &h.git { line += &format!("; git {} with {} uncommitted, {} unpushed", g.branch, g.changed, g.ahead); }
+        if !h.servers.is_empty() { line += "; a dev server is running"; }
+        if h.restore { line += "; its environment needs restoring (REINSTALL.md)"; }
+        if !n.todo.is_empty() { line += &format!("; {} open to-dos, first: {}", n.todo.len(), n.todo.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")); }
+        t += &line;
+        t += "\n";
+    }
+    if let Some(d) = &st.desk {
+        let today = now.date_naive();
+        let soon: Vec<String> = d.deadlines.iter().filter(|x| x.date >= today).take(6).map(|x| format!("{} {} ({})", x.date.format("%a %-d %b"), x.text, x.source)).collect();
+        if !soon.is_empty() { t += &format!("Deadlines coming up: {}.\n", soon.join("; ")); }
+        if !d.daily.is_empty() { t += &format!("Today's to-do list: {}.\n", d.daily.join("; ")); }
+    }
+    t += "\nAnswer in a few short lines. When I ask what to do, name one to three concrete steps, each with its project, and say why.\n\nMy question: ";
+    t
+}
+
 // ---- data loading ---------------------------------------------------------------
 
 fn rescan(ui: &AppWindow) {
@@ -912,6 +1235,8 @@ fn rescan(ui: &AppWindow) {
     std::thread::spawn(move || {
         let recent = scan::recent_sessions(&projects, 30);
         let days = scan::day_counts(&projects);
+        let to_index = projects.clone();
+        std::thread::spawn(move || find::refresh(&to_index)); // Ctrl+K's session search
         let _ = weak.upgrade_in_event_loop(move |ui| {
             with(|st| { st.recent = recent; st.days = days; });
             refresh_home(&ui);
@@ -931,8 +1256,9 @@ fn window_focused(ui: &AppWindow) -> bool {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let listen_now = args.iter().any(|a| a == "--listen");
-    // a plain launch or the listen shortcut goes to the hub that is already open
-    if (args.len() == 1 || (listen_now && args.len() == 2)) && ipc::send(if listen_now { "listen" } else { "show" }) {
+    let find_now = args.iter().any(|a| a == "--find"); // a desktop shortcut for Ctrl+K
+    // a plain launch or a shortcut goes to the hub that is already open
+    if (args.len() == 1 || ((listen_now || find_now) && args.len() == 2)) && ipc::send(if listen_now { "listen" } else if find_now { "find" } else { "show" }) {
         return;
     }
     if args.iter().any(|a| a == "--mic-test") {
@@ -1009,9 +1335,10 @@ fn main() {
         images: HashMap::new(), recent: vec![], days: HashMap::new(), agents: vec![], status: None, slots: vec![], cur: None,
         cur_actions: vec![], last_page: "home".into(), msgs: vec![], notice: None, choices: HashMap::new(),
         sys_dark: platform::system_dark().unwrap_or(true), roots: roots.clone(), act_started: false, prompts: HashMap::new(), chat_sid: None, brief, desk: None, tween: slint::Timer::default(), mic: None, sys: None, speech: None, clips: Default::default(), voice_until: None, stopped: None, submit_timer: slint::Timer::default(), key: None, live: None, live_sent: 0, live_base: String::new(), voice_msg: false, talking: false, chats_all: false, carry: None, voice_wait: false, streaming: false,
+        health: HashMap::new(), remote: HashMap::new(), pal_keys: vec![], proj_raw: vec![], proj_roadmap: None, sizes: HashMap::new(),
     }));
     apply_theme(&ui);
-    ui.global::<Theme>().set_mono(ss(&platform::mono_font()));
+    ui.global::<Theme>().set_mono(ss(platform::mono_font()));
     ui.set_side_collapsed(with(|st| st.s.sidebar_collapsed));
     ui.set_side_w(with(|st| st.s.sidebar_width).clamp(180.0, 420.0));
     show_mail(&ui);
@@ -1031,6 +1358,7 @@ fn main() {
         let _ = w_ipc.upgrade_in_event_loop(move |ui| match msg.as_str() {
             "listen" => listen_key(&ui),
             "show" => focus_self(),
+            "find" => { focus_self(); open_palette(&ui); }
             _ => {} // anything else (on Windows a local port, which a web page could also reach) is ignored
         });
     });
@@ -1272,7 +1600,7 @@ fn main() {
         }
     });
     cb!(on_set_flag, |ui, key: SharedString, on: bool| {
-        with(|st| { match key.as_str() { "talkback" => st.s.talkback = on, "auto-send" => st.s.auto_send = on, "auto-update" => st.s.auto_update = on, "mail" => { st.s.mail = on; if !on { st.brief = None; } } _ => return } save(st); });
+        with(|st| { match key.as_str() { "talkback" => st.s.talkback = on, "auto-send" => st.s.auto_send = on, "auto-update" => st.s.auto_update = on, "mail" => { st.s.mail = on; if !on { st.brief = None; } } "titles" => st.s.window_titles = on, "notify" => st.s.notify = on, _ => return } save(st); });
         if !on && key == "talkback" { with(hush); }
         if key == "mail" { if on { fetch_mail(&ui); } else { show_desk(&ui); } }
         refresh_settings(&ui);
@@ -1290,6 +1618,31 @@ fn main() {
         rescan(&ui); // the chat folder is never listed as a project
     });
     cb!(on_test_voice, |ui| speak(&ui, "Hi. This is how I sound when I read your replies aloud.".into()));
+    cb!(on_pal_changed, |ui, q: SharedString| palette(&ui, &q));
+    cb!(on_pal_run, |ui, k: i32| palette_run(&ui, k.max(0) as usize));
+    cb!(on_what_next, |ui| what_next(&ui, "What should I do next?"));
+    cb!(on_open_url, |ui, u: SharedString| if trusted_url(&u) { let s = with(|st| st.s.clone()); report(&ui, launch::browser(&s, &u), "the browser"); });
+    cb!(on_tick_todo, |ui, k: i32| {
+        let (file, raw) = with(|st| (st.proj_roadmap.clone(), st.proj_raw.get(k.max(0) as usize).cloned()));
+        let (Some(file), Some(raw)) = (file, raw) else { return };
+        match info::tick(&file, &raw) {
+            Ok(()) => reload_todos(&ui),
+            Err(e) => say(&ui, &format!("Could not tick it off: {e}")),
+        }
+    });
+    cb!(on_add_todo, |ui, t: SharedString| {
+        let Some(file) = with(|st| st.proj_roadmap.clone()) else { return };
+        match info::add_todo(&file, &t) {
+            Ok(()) => reload_todos(&ui),
+            Err(e) => say(&ui, &format!("Could not add it: {e}")),
+        }
+    });
+    cb!(on_restore_project, |ui| {
+        let Some(i) = with(|st| st.cur) else { return };
+        let (s, root) = with(|st| (st.s.clone(), st.projects[i].root.clone()));
+        let prompt = "Restore this project's environment: read REINSTALL.md, tell me the download size first, restore only what is needed, then delete the lines you restored from REINSTALL.md (the file once it is empty).";
+        report(&ui, launch::agent(&s, &root, Mode::New(Some(prompt))), "the terminal");
+    });
     cb!(on_open_chat, |ui, id: SharedString| open_chat(&ui, &id));
     cb!(on_new_chat, |ui| { clear_chat(&ui); show_chat(&ui); });
     cb!(on_mode_changed, |ui, m: SharedString| {
@@ -1309,10 +1662,14 @@ fn main() {
     // ---- live agents, usage and theme every 5 s, off the UI thread
     let w2 = ui.as_weak();
     let home = scan::home();
+    let roots_git = roots.clone();
     std::thread::spawn(move || {
         let mut watcher = live::Watcher::new();
         let mut sys = sysinfo::System::new().ok();
-        loop {
+        let mut tracker = notify::Tracker::default();
+        let started = std::time::Instant::now();
+        let (mut servers, mut containers) = (HashMap::new(), HashMap::new());
+        for tick in 0u64.. {
             let load = sys.as_mut().map(|s| {
                 s.refresh_cpu_usage();
                 s.refresh_memory();
@@ -1320,10 +1677,30 @@ fn main() {
             });
             let roots_now = roots.lock().unwrap().clone();
             let (agents, status) = watcher.as_mut().map(|w| w.scan(&roots_now, &home)).unwrap_or_else(|| (vec![], live::bloom_status()));
+            // what runs from each project: servers every 15 s, containers every 30 s
+            if tick % 3 == 0 { if let Some(w) = &watcher { servers = health::servers(w.system(), &roots_now, &home); } }
+            if tick % 6 == 0 { containers = health::containers(&roots_now); }
+            let (servers_now, containers_now) = (servers.clone(), containers.clone());
+            // an agent that finished or needs you, unless its window is the one in front
+            let events: Vec<(live::Agent, notify::Event)> = {
+                let list: Vec<(u32, &str)> = agents.iter().map(|a| (a.pid, a.state.as_str())).collect();
+                let ev = tracker.update(started.elapsed().as_secs_f64(), &list);
+                let front = if ev.is_empty() { None } else { live::focused() };
+                ev.into_iter().filter_map(|(pid, e)| agents.iter().find(|a| a.pid == pid).filter(|a| front.is_none() || a.window != front).map(|a| (a.clone(), e))).collect()
+            };
             let dark = platform::system_dark();
             let status = status.map(|s| s.to_string());
             if w2.upgrade_in_event_loop(move |ui| {
                 let status: Option<serde_json::Value> = status.and_then(|s| serde_json::from_str(&s).ok());
+                let ran = with(|st| {
+                    let mut any = false;
+                    for (root, h) in st.health.iter_mut() {
+                        let (sv, ct) = (servers_now.get(root).cloned().unwrap_or_default(), containers_now.get(root).cloned().unwrap_or_default());
+                        if h.servers != sv || h.containers != ct { h.servers = sv; h.containers = ct; any = true; }
+                    }
+                    any
+                });
+                for (a, e) in events { agent_event(&a, e); }
                 let (changed, theme_changed) = with(|st| {
                     let agents: Vec<live::Agent> = agents.into_iter().filter(|a| a.tool == st.s.agent).collect(); // the selected agent only
                     let ch = st.agents != agents;
@@ -1336,10 +1713,31 @@ fn main() {
                 });
                 show_stats(&ui);
                 if theme_changed { apply_theme(&ui); }
-                if changed { refresh_home(&ui); } else { refresh_home_facts(&ui); }
+                if changed || ran { refresh_home(&ui); } else { refresh_home_facts(&ui); }
             }).is_err() { break; }
             std::thread::sleep(Duration::from_secs(5));
         }
+    });
+
+    // ---- git state of every project, every minute, off the UI thread
+    let w5 = ui.as_weak();
+    std::thread::spawn(move || loop {
+        let roots_now = roots_git.lock().unwrap().clone();
+        if !roots_now.is_empty() {
+            let facts: Vec<(String, Option<info::Git>, bool)> = roots_now.iter().map(|r| (r.clone(), info::git(r), Path::new(r).join("REINSTALL.md").is_file())).collect();
+            if w5.upgrade_in_event_loop(move |ui| {
+                let changed = with(|st| {
+                    let mut any = false;
+                    for (root, git, restore) in facts {
+                        let h = st.health.entry(root).or_default();
+                        if h.git != git || h.restore != restore { h.git = git; h.restore = restore; any = true; }
+                    }
+                    any
+                });
+                if changed { refresh_home(&ui); show_desk(&ui); }
+            }).is_err() { break; }
+        }
+        std::thread::sleep(Duration::from_secs(if roots_now.is_empty() { 2 } else { 60 }));
     });
 
     // ---- the live-mark clock: 20 fps, only while an agent works or waits and the window has focus
@@ -1430,6 +1828,9 @@ fn main() {
         let w = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(30), move || { if let Some(ui) = w.upgrade() { set_zoom(&ui, with(|st| st.s.zoom)) } });
     }
+    if find_now {
+        open_palette(&ui);
+    }
     if listen_now {
         // launched by the listen key: only open and focus; the next press listens
         slint::Timer::single_shot(Duration::from_millis(600), focus_self);
@@ -1474,7 +1875,7 @@ fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -1696,6 +2097,15 @@ fn show_desk(ui: &AppWindow) {
         let mut seen = std::collections::HashSet::new();
         ui.set_notifs(model(d.notifs.iter().filter(|n| seen.insert((n.app.clone(), n.summary.clone()))).map(|n| row(&n.summary, &n.app, &when(n.ms as f64 / 1000.0), false, -1, "")).collect()));
         st.desk = Some(d);
+    });
+    // work not saved to git yet: uncommitted changes or commits not pushed, most recently used first
+    with(|st| {
+        let mut v: Vec<(usize, info::Git)> = (0..st.projects.len()).filter_map(|i| st.health.get(&st.projects[i].root).and_then(|h| h.git.clone()).filter(|g| g.changed > 0 || g.ahead > 0).map(|g| (i, g))).collect();
+        v.sort_by(|a, b| st.projects[b.0].last.total_cmp(&st.projects[a.0].last));
+        ui.set_unsaved(model(v.into_iter().take(5).map(|(i, g)| {
+            let sub = [(g.changed, "changed"), (g.ahead, "to push")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(" · ");
+            row(&st.projects[i].name, &sub, &g.branch, g.ahead > 0, i as i32, "")
+        }).collect()));
     });
     show_stats(ui);
 }

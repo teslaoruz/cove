@@ -3,14 +3,54 @@ use crate::settings::{legacy_dir, Settings};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Clone, Debug, Default)]
 pub struct Notes {
     pub desc: String,
     pub todo: Vec<String>,
+    pub raw: Vec<String>, // each open to-do as written in roadmap.md, to tick it off by exact line
     pub done: usize,
     pub dir: Option<PathBuf>,
+}
+
+impl Notes {
+    /// The roadmap file to-dos are read from and written to.
+    pub fn roadmap(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("roadmap.md"))
+    }
+}
+
+/// Mark the open to-do `raw` done in `file`: its first "- [ ] raw" line becomes "- [x] raw".
+pub fn tick(file: &Path, raw: &str) -> std::io::Result<()> {
+    let text = fs::read_to_string(file)?;
+    let want = format!("- [ ] {raw}");
+    let mut hit = false;
+    let out: Vec<String> = text.split('\n').map(|l| if !hit && l.trim_end_matches('\r') == want { hit = true; format!("- [x] {raw}{}", if l.ends_with('\r') { "\r" } else { "" }) } else { l.to_string() }).collect();
+    if !hit {
+        return Err(std::io::Error::other("the to-do changed in the file; reopen the project"));
+    }
+    write_atomic(file, &out.join("\n"))
+}
+
+/// Add an open to-do at the end of `file` (made if missing).
+pub fn add_todo(file: &Path, text: &str) -> std::io::Result<()> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return Ok(());
+    }
+    let old = fs::read_to_string(file).unwrap_or_default();
+    // under the last open to-do, so it joins that list rather than landing below a "Done" section
+    let at = old.match_indices("- [ ] ").last().map(|(i, _)| old[i..].find('\n').map_or(old.len(), |n| i + n + 1));
+    let (head, tail) = old.split_at(at.unwrap_or(old.len()));
+    let nl = if old.contains("\r\n") { "\r\n" } else { "\n" };
+    let sep = if head.is_empty() || head.ends_with('\n') { "" } else { nl };
+    write_atomic(file, &format!("{head}{sep}- [ ] {text}{nl}{tail}"))
+}
+
+fn write_atomic(file: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = file.with_extension("md.cove-tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, file) // a crash never leaves half a note
 }
 
 /// First prose paragraph of markdown: skips headings, quotes, tables, code fences; strips links and emphasis.
@@ -27,8 +67,15 @@ pub fn first_para(text: &str) -> String {
         }
         out.push(clean_md(t));
     }
-    let s = out.join(" ");
-    s.chars().take(320).collect()
+    clip(&out.join(" "), 320)
+}
+
+/// At most `n` characters; a cut ends in "…" so it never reads as the whole text.
+pub fn clip(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s.to_string(),
+    }
 }
 
 /// [[target|label]] -> label, [[target]] -> target, [text](url) -> text, drop * _ `.
@@ -87,8 +134,9 @@ pub fn notes(root: &str, idx: &[(String, PathBuf)]) -> Notes {
         n.dir = f.parent().map(Path::to_path_buf);
         if let Ok(rm) = fs::read_to_string(f.with_file_name("roadmap.md")) {
             for l in rm.lines() {
-                if let Some(t) = l.strip_prefix("- [ ] ") {
-                    n.todo.push(t.replace("**", "").replace('`', "").chars().take(140).collect());
+                if let Some(t) = l.trim_end_matches('\r').strip_prefix("- [ ] ") {
+                    n.todo.push(clip(&t.replace("**", "").replace('`', ""), 240));
+                    n.raw.push(t.to_string());
                 } else if l.starts_with("- [x]") || l.starts_with("- [X]") {
                     n.done += 1;
                 }
@@ -103,22 +151,32 @@ pub fn notes(root: &str, idx: &[(String, PathBuf)]) -> Notes {
     n
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Git {
     pub branch: String,
     pub changed: usize,
     pub ahead: usize,
+    pub behind: usize, // as of the last fetch: git status does not go online
+    pub last: Option<(f64, String)>, // newest commit: time, subject
 }
 
 pub fn git(root: &str) -> Option<Git> {
-    let o = Command::new("git").args(["-C", root, "status", "--porcelain", "-b"]).output().ok()?;
+    let o = crate::platform::bg("git").args(["-C", root, "status", "--porcelain", "-b"]).output().ok()?;
     let out = String::from_utf8_lossy(&o.stdout);
     let mut lines = out.lines();
     let head = lines.next()?.strip_prefix("## ")?;
     let head = head.strip_prefix("No commits yet on ").unwrap_or(head);
     let branch = head.split("...").next().unwrap_or(head).split(' ').next().unwrap_or(head).to_string();
-    let ahead = head.split("[ahead ").nth(1).and_then(|x| x.split([']', ',']).next()).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
-    Some(Git { branch, changed: lines.count(), ahead })
+    let count = |key: &str| head.split(key).nth(1).and_then(|x| x.split([']', ',']).next()).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    let (ahead, behind) = (count("ahead "), count("behind "));
+    let changed = lines.count();
+    let log = crate::platform::bg("git").args(["-C", root, "log", "-1", "--format=%ct%x09%s"]).output().ok();
+    let last = log.and_then(|o| {
+        let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let (ts, subject) = t.split_once('\t')?;
+        Some((ts.parse().ok()?, subject.to_string()))
+    });
+    Some(Git { branch, changed, ahead, behind, last })
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +223,27 @@ mod tests {
     fn wiki_and_md_links_are_cleaned() {
         assert_eq!(clean_md("Notes: [[../../04-Notes/project-hub|Project Hub]]. See [docs](http://x)."), "Notes: Project Hub. See docs.");
         assert_eq!(clean_md("a [[plain]] b [x] c"), "a plain b [x] c");
+    }
+    #[test]
+    fn clip_marks_a_cut() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("ab cd", 3), "ab…");
+        assert_eq!(clip("äöü", 2), "äö…");
+    }
+    #[test]
+    fn todos_tick_and_add_by_exact_line() {
+        let dir = std::env::temp_dir().join(format!("cove-todo-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("roadmap.md");
+        fs::write(&f, "# R\r\n- [ ] a **b**\r\n- [ ] c\r\n## Done\r\n- [x] old\r\n").unwrap();
+        tick(&f, "a **b**").unwrap();
+        assert!(tick(&f, "a **b**").is_err()); // already done
+        add_todo(&f, " new   one ").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "# R\r\n- [x] a **b**\r\n- [ ] c\r\n- [ ] new one\r\n## Done\r\n- [x] old\r\n");
+        fs::write(&f, "# R").unwrap();
+        add_todo(&f, "first").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "# R\n- [ ] first\n");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn first_para_skips_headings() {

@@ -2,7 +2,6 @@
 use crate::scan::norm;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::process::Command;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +20,7 @@ fn tool_of(name: &str) -> Option<&'static str> {
 
 /// The agent a process runs: by its own name, or for agents written in JavaScript or Python (Gemini CLI, Copilot,
 /// Aider…) by the script the runtime was started with.
-fn tool_of_process(name: &str, cmd: &[std::ffi::OsString]) -> Option<&'static str> {
+pub fn tool_of_process(name: &str, cmd: &[std::ffi::OsString]) -> Option<&'static str> {
     tool_of(name).or_else(|| {
         let runtime = ["node", "bun", "python", "python3"].iter().any(|r| name.trim_end_matches(".exe").starts_with(r));
         let script = std::path::Path::new(cmd.get(1)?).file_stem()?.to_string_lossy().into_owned();
@@ -44,7 +43,7 @@ pub fn bloom_status() -> Option<Value> {
 
 /// {pid: window id} from the running compositor, for jumping to an agent's terminal.
 pub fn windows() -> HashMap<u32, String> {
-    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
+    let run = |cmd: &str, args: &[&str]| crate::platform::bg(cmd).args(args).output().ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
     let mut out = HashMap::new();
     if std::env::var_os("NIRI_SOCKET").is_some() {
         for w in run("niri", &["msg", "-j", "windows"]).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
@@ -80,12 +79,24 @@ pub fn windows() -> HashMap<u32, String> {
 pub fn focus(window: &str) -> bool {
     let (kind, id) = window.split_once(':').unwrap_or(("", window));
     let st = match kind {
-        "niri" => Command::new("niri").args(["msg", "action", "focus-window", "--id", id]).status(),
-        "hypr" => Command::new("hyprctl").args(["dispatch", "focuswindow", &format!("address:{id}")]).status(),
-        "sway" => Command::new("swaymsg").arg(format!("[pid={id}] focus")).status(),
+        "niri" => crate::platform::bg("niri").args(["msg", "action", "focus-window", "--id", id]).status(),
+        "hypr" => crate::platform::bg("hyprctl").args(["dispatch", "focuswindow", &format!("address:{id}")]).status(),
+        "sway" => crate::platform::bg("swaymsg").arg(format!("[pid={id}] focus")).status(),
         _ => return false,
     };
     st.is_ok_and(|s| s.success())
+}
+
+/// The window in front, in the form `windows()` gives (niri and Hyprland only).
+pub fn focused() -> Option<String> {
+    let run = |cmd: &str, args: &[&str]| crate::platform::bg(cmd).args(args).output().ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
+    if std::env::var_os("NIRI_SOCKET").is_some() {
+        return run("niri", &["msg", "-j", "focused-window"]).and_then(|w| w["id"].as_u64()).map(|id| format!("niri:{id}"));
+    }
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        return run("hyprctl", &["activewindow", "-j"]).and_then(|w| w["address"].as_str().map(|a| format!("hypr:{a}")));
+    }
+    None
 }
 
 pub struct Watcher {
@@ -95,6 +106,11 @@ pub struct Watcher {
 impl Watcher {
     pub fn new() -> Option<Self> {
         System::new().ok().map(|sys| Watcher { sys })
+    }
+
+    /// The processes as of the last scan, with their folders.
+    pub fn system(&self) -> &System {
+        &self.sys
     }
 
     /// Agents running inside one of `roots` (the home folder excluded).

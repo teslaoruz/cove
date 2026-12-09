@@ -190,23 +190,49 @@ pub fn terminal(s: &Settings, dir: &str, cmd: Option<&str>) -> std::io::Result<(
     terminal_env(s, dir, cmd, &[])
 }
 
+/// The title a terminal window gets when Cove starts something in `dir`: the project's name.
+pub fn window_title(dir: &str) -> String {
+    Path::new(dir).file_name().map(|n| n.to_string_lossy().replace('_', " ")).unwrap_or_else(|| "Cove".into())
+}
+
 /// `terminal` with extra environment for the program it runs.
 pub fn terminal_env(s: &Settings, dir: &str, cmd: Option<&str>, env: &[(&str, String)]) -> std::io::Result<()> {
     let key = if s.terminal.is_empty() { default_terminal() } else { s.terminal.as_str() };
+    // a window that runs something is named after its project, and Claude Code is asked not to rename it
+    let title = (s.window_titles && cmd.is_some()).then(|| window_title(dir));
+    let mut env = env.to_vec();
+    if title.is_some() {
+        env.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1".into()));
+    }
     #[cfg(windows)]
     {
-        let mut c = if key == "wt" { let mut c = Command::new("wt.exe"); c.args(["-d", dir, "cmd"]); c } else { let mut c = Command::new("cmd"); c.args(["/c", "start", "", "cmd"]); c.current_dir(dir); c };
+        use std::os::windows::process::CommandExt;
+        let t = title.clone().unwrap_or_default().replace('"', "");
+        let mut c = if key == "wt" {
+            let mut c = Command::new("wt.exe");
+            if !t.is_empty() { c.args(["--title", &t, "--suppressApplicationTitle"]); }
+            c.args(["-d", dir, "cmd"]);
+            c
+        } else {
+            // start takes its first quoted argument as the window title; it must stay quoted even without spaces
+            let mut c = Command::new("cmd");
+            c.args(["/c", "start"]).raw_arg(format!("\"{t}\"")).arg("cmd");
+            c.current_dir(dir);
+            c
+        };
         if let Some(cmd) = cmd { c.args(["/k", cmd]); }
-        return spawn(with_env(c, env));
+        return spawn(with_env(c, &env));
     }
     #[cfg(target_os = "macos")]
     if key == "terminal-app" {
         let script = format!("cd {} && {}", sh_quote(dir), cmd.unwrap_or("clear"));
         let mut c = Command::new("osascript");
         c.args(["-e", &format!("tell application \"Terminal\" to do script {}", applescript_quote(&script)), "-e", "tell application \"Terminal\" to activate"]);
-        return spawn(with_env(c, env));
+        return spawn(with_env(c, &env));
     }
-    let wrapped = cmd.map(|cmd| format!("{cmd}; s=$?; [ $s -eq 0 ] || {{ echo \"exited $s - press Enter\"; read _; }}"));
+    // the title is set with the standard escape sequence, which every terminal here understands
+    let set_title = title.as_deref().map(|t| format!("printf '\\033]2;%s\\007' {}; ", sh_quote(t))).unwrap_or_default();
+    let wrapped = cmd.map(|cmd| format!("{set_title}{cmd}; s=$?; [ $s -eq 0 ] || {{ echo \"exited $s - press Enter\"; read _; }}"));
     let bin = TERMINALS.iter().find(|t| t.0 == key).map(|t| t.2).unwrap_or(key);
     let mut c = Command::new(bin);
     let run: &[&str] = match key {
@@ -225,7 +251,7 @@ pub fn terminal_env(s: &Settings, dir: &str, cmd: Option<&str>, env: &[(&str, St
     if Path::new(dir).is_dir() {
         c.current_dir(dir);
     }
-    spawn(with_env(c, env))
+    spawn(with_env(c, &env))
 }
 
 fn with_env(mut c: Command, env: &[(&str, String)]) -> Command {
@@ -246,7 +272,7 @@ pub fn agent(s: &Settings, dir: &str, mode: Mode) -> std::io::Result<()> {
 /// Open a path or URL with the system handler.
 pub fn system_open(target: &str) -> std::io::Result<()> {
     let mut c = if cfg!(windows) {
-        let mut c = Command::new("cmd");
+        let mut c = crate::platform::bg("cmd"); // no console flash: start opens the target in its own app
         c.args(["/c", "start", "", target]);
         c
     } else if cfg!(target_os = "macos") {
@@ -266,7 +292,7 @@ pub fn editor(s: &Settings, path: &str) -> std::io::Result<()> {
     if s.editor == "nvim" {
         return terminal(s, path, Some("nvim ."));
     }
-    let mut c = Command::new(which(&s.editor).unwrap_or_else(|| s.editor.clone().into()));
+    let mut c = crate::platform::bg(which(&s.editor).unwrap_or_else(|| s.editor.clone().into())); // code is a .cmd on Windows
     c.arg(path);
     spawn(c)
 }
@@ -275,7 +301,7 @@ pub fn files(s: &Settings, path: &str) -> std::io::Result<()> {
     if s.files.is_empty() {
         return system_open(path);
     }
-    let mut c = Command::new(&s.files);
+    let mut c = crate::platform::bg(&s.files);
     c.arg(path);
     spawn(c)
 }
@@ -284,7 +310,7 @@ pub fn browser(s: &Settings, url: &str) -> std::io::Result<()> {
     if s.browser.is_empty() {
         return system_open(url);
     }
-    let mut c = Command::new(&s.browser);
+    let mut c = crate::platform::bg(&s.browser);
     c.arg(url);
     spawn(c)
 }
@@ -323,5 +349,10 @@ mod tests {
         assert!(agent_cmd("opencode", &Mode::New(Some("hi"))).ends_with(" --prompt 'hi'"));
         assert!(!agent_cmd("claude", &Mode::New(None)).contains("--"));
         assert!(agent_cmd("claude", &Mode::ContinueWith("go on")).ends_with(" --continue 'go on'"));
+    }
+    #[test]
+    fn windows_are_named_after_the_folder() {
+        assert_eq!(window_title("/data/Projects/social_videos"), "social videos");
+        assert_eq!(window_title("/"), "Cove");
     }
 }

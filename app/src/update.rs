@@ -31,13 +31,8 @@ pub fn newer(tag: &str, current: &str) -> bool {
 }
 
 fn cmd(bin: &str) -> Command {
-    let mut c = Command::new(bin);
+    let mut c = crate::platform::bg(bin);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up
-    }
     c
 }
 
@@ -58,7 +53,9 @@ fn install(tag: &str) -> bool {
     let base = format!("https://github.com/{REPO}/releases/download/{tag}");
     let name = if cfg!(windows) { "install.ps1" } else { "install.sh" };
     // download first, so a failed download is not mistaken for a finished install
-    let script = std::env::temp_dir().join(format!("cove-{}-{name}", std::process::id()));
+    // the user's own cache, not the shared /tmp, where another account could plant a file at this name before it runs
+    let dir = Some(crate::settings::cache_dir()).filter(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or_else(std::env::temp_dir);
+    let script = dir.join(format!("cove-{}-{name}", std::process::id()));
     let got = cmd("curl").args(["-fsSL", "--max-time", "120", "-o"]).arg(&script).arg(format!("{base}/{name}")).status().is_ok_and(|s| s.success());
     let mut run = if cfg!(windows) {
         let mut c = cmd("powershell");

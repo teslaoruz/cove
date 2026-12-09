@@ -11,6 +11,9 @@ export struct ProjectItem {
     state: string,   // "" | working | waiting | idle | running
     slot: int,       // Alt+slot opens it; 0 = none
     pinned: bool,
+    changed: int,    // files with uncommitted changes
+    ahead: int,      // commits not pushed
+    live: string,    // a server or container running from it, e.g. ":5173"
 }
 
 export struct AgentItem {
@@ -206,10 +209,18 @@ export component Tile inherits Rectangle {
     border-radius: 14px;
     background: hot ? Theme.panel-hi : Theme.panel;
     border-width: 1px;
-    border-color: fs.has-focus ? Theme.accent : Theme.hair;
-    animate background { duration: 100ms; }
+    border-color: fs.has-focus ? Theme.accent : hot ? Theme.hue-top(item.hue).with-alpha(0.45) : Theme.hair;
+    drop-shadow-blur: hot ? 18px : 0px;
+    drop-shadow-offset-y: hot ? 6px : 0px;
+    drop-shadow-color: Theme.hue-bottom(item.hue).with-alpha(Theme.dark ? 0.30 : 0.18);
+    animate background, drop-shadow-blur, drop-shadow-offset-y { duration: 120ms; easing: ease-out; }
+    // the collection's colour, washing in from the icon
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: @linear-gradient(90deg, Theme.hue-top(root.item.hue).with-alpha(Theme.dark ? (root.hot ? 0.20 : 0.13) : (root.hot ? 0.16 : 0.10)) 0%, transparent 62%);
+    }
     accessible-role: button;
-    accessible-label: item.name + ", " + item.meta;
+    accessible-label: item.name + ", " + item.meta + (item.changed > 0 ? ", " + item.changed + " changed" : "") + (item.ahead > 0 ? ", " + item.ahead + " to push" : "") + (item.live != "" ? ", running on " + item.live : "");
     accessible-action-default => { root.details(item.idx); }
     fs := FocusScope {
         key-pressed(e) => {
@@ -234,13 +245,27 @@ export component Tile inherits Rectangle {
         padding: 12px;
         padding-right: 8px;
         spacing: 11px;
-        Squircle {
-            hue: root.item.hue;
-            initials: root.item.initials;
-            icon: root.item.icon;
-            has-icon: root.item.has-icon;
-            size: 40px;
-            y: (parent.height - self.height) / 2;
+        Rectangle {
+            width: 40px;
+            Squircle {
+                hue: root.item.hue;
+                initials: root.item.initials;
+                icon: root.item.icon;
+                has-icon: root.item.has-icon;
+                size: 40px;
+                y: (parent.height - self.height) / 2;
+            }
+            // work not in git's remote yet: changes not committed or commits not pushed
+            if root.item.changed > 0 || root.item.ahead > 0: Rectangle {
+                x: 31px;
+                y: (parent.height - 40px) / 2 - 3px;
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                background: Theme.warm;
+                border-width: 2px;
+                border-color: Theme.solid;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -266,11 +291,21 @@ export component Tile inherits Rectangle {
                     background: root.item.state == "waiting" ? Theme.warm : root.item.state == "idle" ? Theme.faint : Theme.live;
                 }
                 Text {
+                    horizontal-stretch: 1;
                     text: root.item.state == "working" ? "Working" : root.item.state == "waiting" ? "Needs you" : root.item.meta;
                     color: root.item.state == "working" ? Theme.live : root.item.state == "waiting" ? Theme.warm : Theme.soft;
                     font-size: Theme.t-small;
                     font-weight: root.item.state == "working" || root.item.state == "waiting" ? 600 : 400;
                     overflow: elide;
+                }
+                // a dev server or container running from it
+                if root.item.live != "": Rectangle {
+                    y: (parent.height - 17px) / 2;
+                    height: 17px;
+                    width: lv.preferred-width + 12px;
+                    border-radius: 8.5px;
+                    background: Theme.live.with-alpha(0.16);
+                    lv := Text { text: root.item.live; color: Theme.live; font-size: 11px; font-weight: 650; }
                 }
             }
         }
@@ -287,9 +322,11 @@ export component Tile inherits Rectangle {
             Icon { x: 9.5px; d: Icons.play; size: 12px; weight: 1.6px; color: cta.has-hover ? Theme.on-accent : Theme.accent-text; }
             cta := TouchArea { mouse-cursor: pointer; clicked => { root.cont(root.item.idx); } }
         }
+        // ⋯ shows on hover or focus (like the chat list), so names keep the room; right-click and the Menu key open it too
         Rectangle {
+            visible: root.hot || mta.has-hover;
             y: (parent.height - 30px) / 2;
-            width: 26px;
+            width: self.visible ? 26px : 0px;
             height: 30px;
             border-radius: 7px;
             background: mta.has-hover ? Theme.panel : transparent;
@@ -329,9 +366,32 @@ export component TileGrid inherits Rectangle {
 export component SectionHead inherits HorizontalLayout {
     in property <string> text;
     in property <string> link;
+    in property <int> hue: -1;     // a collection's colour mark
+    in property <int> count: -1;
     callback link-clicked;
     padding-top: 10px;
-    Text {
+    spacing: 9px;
+    if hue >= 0: Rectangle {
+        y: (parent.height - 12px) / 2 + 5px;
+        width: 12px;
+        height: 12px;
+        border-radius: 4px;
+        background: @linear-gradient(180deg, Theme.hue-top(root.hue) 0%, Theme.hue-bottom(root.hue) 100%);
+    }
+    if count >= 0: Text {
+        text: root.text;
+        color: Theme.ink;
+        font-size: Theme.t-lead;
+        font-weight: 700;
+    }
+    if count >= 0: Text {
+        text: root.count;
+        color: Theme.faint;
+        font-size: Theme.t-lead;
+        font-weight: 500;
+        horizontal-stretch: 1;
+    }
+    if count < 0: Text {
         text: root.text;
         color: Theme.ink;
         font-size: Theme.t-lead;

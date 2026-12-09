@@ -253,7 +253,9 @@ pub fn collections(s: &Settings) -> Vec<String> {
 
 /// Text of a user message, or None for tool results, commands and other non-typed input.
 pub fn user_text(v: &Value) -> Option<String> {
-    if v.get("type")?.as_str()? != "user" || v.get("isMeta").and_then(|m| m.as_bool()) == Some(true) {
+    let flag = |k: &str| v.get(k).and_then(|m| m.as_bool()) == Some(true);
+    // meta lines and the summaries Claude Code writes when it compacts a session were not typed by the user
+    if v.get("type")?.as_str()? != "user" || flag("isMeta") || flag("isCompactSummary") || flag("isVisibleInTranscriptOnly") {
         return None;
     }
     let c = v.get("message")?.get("content")?;

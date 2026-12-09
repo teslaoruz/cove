@@ -193,14 +193,14 @@ pub fn piper_voice() -> Option<PathBuf> {
 fn synth(text: &str, wav: &Path, v: &Voice) -> bool {
     let w = wav.to_string_lossy().into_owned();
     if cfg!(target_os = "macos") {
-        return Command::new("say").args(["-o", &w, "--data-format=LEI16@22050", text]).status().is_ok_and(|s| s.success());
+        return crate::platform::bg("say").args(["-o", &w, "--data-format=LEI16@22050", text]).status().is_ok_and(|s| s.success());
     }
     if cfg!(windows) {
         let ps = format!(
             "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('{}'); $s.Speak([Console]::In.ReadToEnd())",
             w.replace('\'', "''")
         );
-        return pipe(Command::new("powershell").args(["-NoProfile", "-Command", &ps]), text);
+        return pipe(crate::platform::bg("powershell").args(["-NoProfile", "-Command", &ps]), text);
     }
     let any = v.engine == "auto" || v.engine.is_empty();
     if (any || v.engine == "kokoro") && kokoro_synth(text, &w, v) {
@@ -209,14 +209,14 @@ fn synth(text: &str, wav: &Path, v: &Voice) -> bool {
     if any || v.engine == "piper" {
         if let (Some(p), Some(model)) = (crate::launch::which("piper-tts").or_else(|| crate::launch::which("piper")), piper_voice()) {
             let ls = format!("{}", 1.0 / v.speed.clamp(0.5, 2.0));
-            if pipe(Command::new(p).args(["--model", &model.to_string_lossy(), "--length_scale", &ls, "--output_file", &w]), text) {
+            if pipe(crate::platform::bg(p).args(["--model", &model.to_string_lossy(), "--length_scale", &ls, "--output_file", &w]), text) {
                 return true;
             }
         }
     }
     // espeak-ng: the chosen engine is missing or failed, or it was chosen
     let wpm = format!("{}", (165.0 * v.speed.clamp(0.5, 2.0)) as u32);
-    Command::new("espeak-ng").args(["-v", "en-us", "-s", &wpm, "-w", &w, text]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    crate::platform::bg("espeak-ng").args(["-v", "en-us", "-s", &wpm, "-w", &w, text]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 fn pipe(c: &mut Command, text: &str) -> bool {
@@ -295,11 +295,11 @@ pub fn render(text: &str, v: &Voice, generation: u64, mut each: impl FnMut(Clip)
 pub fn play(clip: Clip) -> Option<Speech> {
     let w = clip.wav.to_string_lossy().into_owned();
     let player = if cfg!(target_os = "macos") {
-        Command::new("afplay").arg(&w).spawn()
+        crate::platform::bg("afplay").arg(&w).spawn()
     } else if cfg!(windows) {
-        Command::new("powershell").args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", w.replace('\'', "''"))]).spawn()
+        crate::platform::bg("powershell").args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", w.replace('\'', "''"))]).spawn()
     } else {
-        ["pw-play", "paplay", "aplay"].iter().find_map(|p| crate::launch::which(p)).map(|p| Command::new(p).arg(&w).stdout(Stdio::null()).stderr(Stdio::null()).spawn())?
+        ["pw-play", "paplay", "aplay"].iter().find_map(|p| crate::launch::which(p)).map(|p| crate::platform::bg(p).arg(&w).stdout(Stdio::null()).stderr(Stdio::null()).spawn())?
     }
     .ok()?;
     Some(Speech { clip, start: Instant::now(), player })
