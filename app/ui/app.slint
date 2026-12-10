@@ -1242,11 +1242,11 @@ cont(n) => { root.continue-project(n); }
                                     spacing-horizontal: 18px;
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
-                                    Row { Label { text: "Coding agent"; } ComboBox { max-width: 320px; model: agent-names; current-index: agent-index; selected => { root.set-choice("agent", self.current-index); } } }
-                                    Row { Label { text: "Terminal"; } ComboBox { max-width: 320px; model: term-names; current-index: term-index; selected => { root.set-choice("terminal", self.current-index); } } }
-                                    Row { Label { text: "Code editor"; } ComboBox { max-width: 320px; model: editor-names; current-index: editor-index; selected => { root.set-choice("editor", self.current-index); } } }
-                                    Row { Label { text: "Browser"; } ComboBox { max-width: 320px; model: browser-names; current-index: browser-index; selected => { root.set-choice("browser", self.current-index); } } }
-                                    Row { Label { text: "File manager"; } ComboBox { max-width: 320px; model: files-names; current-index: files-index; selected => { root.set-choice("files", self.current-index); } } }
+                                    Row { Label { text: "Coding agent"; } ComboBox { model: agent-names; current-index: agent-index; selected => { root.set-choice("agent", self.current-index); } } }
+                                    Row { Label { text: "Terminal"; } ComboBox { model: term-names; current-index: term-index; selected => { root.set-choice("terminal", self.current-index); } } }
+                                    Row { Label { text: "Code editor"; } ComboBox { model: editor-names; current-index: editor-index; selected => { root.set-choice("editor", self.current-index); } } }
+                                    Row { Label { text: "Browser"; } ComboBox { model: browser-names; current-index: browser-index; selected => { root.set-choice("browser", self.current-index); } } }
+                                    Row { Label { text: "File manager"; } ComboBox { model: files-names; current-index: files-index; selected => { root.set-choice("files", self.current-index); } } }
                                     Row { Label { text: "Local model"; } LineEdit { text: local-model; placeholder-text: "Off. Ollama model, e.g. qwen3-coder (Enter)"; accepted(t) => { root.set-local-model(t); } } }
                                     Row { Label { text: "Updates"; } Switch { text: "Install new versions automatically"; checked: auto-update; toggled => { root.set-flag("auto-update", self.checked); } } }
                                     Row { Label { text: "Inbox"; } Switch { text: "Show unread mail and events (asks Claude Code)"; checked: mail-on; toggled => { root.set-flag("mail", self.checked); } } }
@@ -1267,8 +1267,8 @@ cont(n) => { root.continue-project(n); }
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
                                     Row { Label { text: "Zoom"; } HorizontalLayout { spacing: 6px; alignment: start; Btn { text: "−"; clicked => { root.zoom(-1); } } Text { text: zoom-label; color: Theme.ink; vertical-alignment: center; min-width: 48px; horizontal-alignment: center; } Btn { text: "+"; clicked => { root.zoom(1); } } Btn { text: "Reset"; quiet: true; clicked => { root.zoom(0); } } } }
-                                    Row { Label { text: "Theme"; } ComboBox { max-width: 320px; model: ["System", "Light", "Dark"]; current-index: theme-index; selected => { root.set-choice("theme", self.current-index); } } }
-                                    Row { Label { text: "Glass"; } ComboBox { max-width: 320px; model: ["Auto", "Clear", "Frosted", "Solid"]; current-index: glass-index; selected => { root.set-choice("glass", self.current-index); } } }
+                                    Row { Label { text: "Theme"; } ComboBox { model: ["System", "Light", "Dark"]; current-index: theme-index; selected => { root.set-choice("theme", self.current-index); } } }
+                                    Row { Label { text: "Glass"; } ComboBox { model: ["Auto", "Clear", "Frosted", "Solid"]; current-index: glass-index; selected => { root.set-choice("glass", self.current-index); } } }
                                 }
                                 Text { text: platform-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
                             }
@@ -1283,11 +1283,11 @@ cont(n) => { root.continue-project(n); }
                                     width: Math.min(parent.width - 36px, 480px);
                                     spacing-vertical: 10px;
                                     Row { Label { text: "Talk back"; } Switch { text: "Speak replies in Chat mode"; checked: talkback; toggled => { root.set-flag("talkback", self.checked); } } }
-                                    Row { Label { text: "Voice engine"; } ComboBox { max-width: 320px; model: engine-names; current-index: engine-index; selected => { root.set-choice("engine", self.current-index); } } }
-                                    Row { Label { text: "Voice"; } ComboBox { max-width: 320px; enabled: voice-enabled; model: voice-names; current-index: voice-index; selected => { root.set-choice("voice", self.current-index); } } }
-                                    Row { Label { text: "Speed"; } ComboBox { max-width: 320px; model: speed-names; current-index: speed-index; selected => { root.set-choice("speed", self.current-index); } } }
+                                    Row { Label { text: "Voice engine"; } ComboBox { model: engine-names; current-index: engine-index; selected => { root.set-choice("engine", self.current-index); } } }
+                                    Row { Label { text: "Voice"; } ComboBox { enabled: voice-enabled; model: voice-names; current-index: voice-index; selected => { root.set-choice("voice", self.current-index); } } }
+                                    Row { Label { text: "Speed"; } ComboBox { model: speed-names; current-index: speed-index; selected => { root.set-choice("speed", self.current-index); } } }
                                     Row { Label { text: ""; } HorizontalLayout { alignment: start; Btn { text: "Test voice"; icon: Icons.play; clicked => { root.test-voice(); } } } }
-                                    Row { Label { text: "Chat agent"; } ComboBox { max-width: 320px; model: chat-agent-names; current-index: chat-agent-index; selected => { root.chat-switch(self.current-index); } } }
+                                    Row { Label { text: "Chat agent"; } ComboBox { model: chat-agent-names; current-index: chat-agent-index; selected => { root.chat-switch(self.current-index); } } }
                                     Row { Label { text: "Dictation"; } Switch { text: "Send what you dictate automatically"; checked: auto-send; toggled => { root.set-flag("auto-send", self.checked); } } }
                                     Row { Label { text: "Chat folder"; } LineEdit { text: chat-folder; placeholder-text: "~/Chats (press Enter to save)"; accepted(t) => { root.set-chat-dir(t); } } }
                                 }
@@ -1674,7 +1674,7 @@ cont(n) => { root.continue-project(n); }
                 spacing: 8px;
                 Text { text: new-from-chat ? "Make it a project" : "New project"; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; }
                 Field { text: "Name"; }
-                LineEdit { text <=> new-name; placeholder-text: "my-new-project"; accepted => { root.create-project(new-name, new-location, new-prompt); } }
+                LineEdit { text <=> new-name; placeholder-text: new-from-chat ? "my-new-project" : "my-new-project, or a GitHub URL to clone"; accepted => { root.create-project(new-name, new-location, new-prompt); } init => { self.focus(); } }
                 Field { text: "Location"; }
                 LineEdit { text <=> new-location; }
                 if !new-from-chat: Field { text: "What to build (optional)"; }

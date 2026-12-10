@@ -61,6 +61,7 @@ struct State {
     roots: Arc<Mutex<Vec<String>>>,
     act_started: bool, // the Activity page reads the logs once per run, on first visit
     prompts: HashMap<String, u64>, // prompts per day, once the activity scan is in
+    usage: Option<HashMap<String, (u64, u64)>>, // root -> (prompts, output tokens) over 90 days, once the activity scan is in
     chat_sid: Option<String>, // the hub's own Claude Code chat, while one is open
     brief: Option<desk::Brief>,
     desk: Option<Desk>,
@@ -210,7 +211,7 @@ impl State {
             hue: self.hue(&p),
             has_icon: img.is_some(),
             icon: img.unwrap_or_default(),
-            meta: ss(if p.sessions > 0 { format!("{} session{} · {}", p.sessions, if p.sessions == 1 { "" } else { "s" }, scan::ago(p.last)) } else { "No sessions yet".into() }),
+            meta: ss(if p.sessions > 0 { format!("{} · {} session{}", scan::ago(p.last), p.sessions, if p.sessions == 1 { "" } else { "s" }) } else { "No sessions yet".into() }),
             state: ss(self.state_of(&p.root)),
             slot,
             pinned: self.s.pinned.contains(&p.root),
@@ -563,6 +564,11 @@ fn show_health(ui: &AppWindow) {
                 }
             });
         }
+        f.push(match st.usage.as_ref().map(|u| u.get(&root)) {
+            None => fact("Last 90 days", "…".into(), "Counting".into(), false),
+            Some(None) => fact("Last 90 days", "No prompts".into(), "No agent use".into(), false),
+            Some(Some((p, t))) => fact("Last 90 days", plural(*p as usize, "prompt"), format!("{} output tokens", short(*t)), false),
+        });
         f.push(match st.sizes.get(&root) {
             Some((b, capped)) => fact("Size", format!("{}{}", if *capped { "over " } else { "" }, health::bytes(*b)), "on disk".into(), false),
             None => fact("Size", "…".into(), "Measuring".into(), false),
@@ -974,6 +980,9 @@ fn open_new(ui: &AppWindow, name: &str, prompt: &str) {
 }
 
 fn create_project(ui: &AppWindow, name: &str, base: &str, prompt: &str) {
+    if let Some((url, folder)) = clone_target(name) {
+        return clone_project(ui, url, folder, base, prompt);
+    }
     let name = name.trim();
     if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
         return ui.set_new_error(ss("The name is empty or contains a slash."));
@@ -1008,6 +1017,70 @@ fn create_project(ui: &AppWindow, name: &str, base: &str, prompt: &str) {
     let p = prompt.trim();
     report(ui, launch::agent(&s, &path, Mode::New(if p.is_empty() { None } else { Some(p) })), "the terminal");
     rescan(ui);
+}
+
+/// A repository URL typed as the new project's name: (url, folder it clones into).
+fn clone_target(s: &str) -> Option<(String, String)> {
+    let s = s.trim().trim_end_matches('/');
+    let web = s.starts_with("https://") || s.starts_with("ssh://");
+    if !(web && s.matches('/').count() >= 4 || s.starts_with("git@") && s.contains(':')) || s.contains(char::is_whitespace) {
+        return None;
+    }
+    let last = s.rsplit(['/', ':']).next()?;
+    let folder = last.strip_suffix(".git").unwrap_or(last);
+    if folder.is_empty() || folder.starts_with(['.', '-']) {
+        return None;
+    }
+    Some((s.to_string(), folder.to_string()))
+}
+
+/// git clone on a thread; then the new project's page opens, and the agent starts if a prompt was given.
+fn clone_project(ui: &AppWindow, url: String, folder: String, base: &str, prompt: &str) {
+    if !Path::new(base.trim()).is_absolute() {
+        return ui.set_new_error(ss("The location must be a full path."));
+    }
+    let path = Path::new(base.trim()).join(&folder);
+    if path.exists() {
+        return ui.set_new_error(ss(format!("{} already exists.", path.display())));
+    }
+    ui.set_new_open(false);
+    say(ui, &format!("Cloning {folder}…"));
+    let (path, prompt) = (path.to_string_lossy().into_owned(), prompt.trim().to_string());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        // no terminal to ask for a password: fail with git's message instead of hanging
+        let out = platform::bg("git").args(["clone", "--", &url, &path]).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
+        let err = match out {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => {
+                let e = String::from_utf8_lossy(&o.stderr);
+                // GitHub answers a missing and a private repo alike: git then wants a password it may not ask for
+                Some(if e.contains("terminal prompts disabled") {
+                    "it was not found, or it is private and git has no sign-in for it (run gh auth setup-git once).".into()
+                } else {
+                    e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("git clone failed").trim_start_matches("fatal: ").to_string()
+                })
+            }
+            Err(e) => Some(format!("Git did not start ({e}).")),
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Some(e) = err {
+                return say(&ui, &format!("Could not clone {folder}: {e}"));
+            }
+            let s = with(|st| st.s.clone());
+            if scan::place(&path, &s).is_none() {
+                let _ = scan::add_extra(&path);
+            }
+            rescan(&ui);
+            say(&ui, &format!("Cloned {folder} into {path}."));
+            if let Some(i) = with(|st| st.find(&path)) {
+                show_project(&ui, i);
+            }
+            if !prompt.is_empty() {
+                report(&ui, launch::agent(&s, &path, Mode::New(Some(&prompt))), "the terminal");
+            }
+        });
+    });
 }
 
 fn tool(ui: &AppWindow, kind: &str, i: usize) {
@@ -1334,7 +1407,7 @@ fn main() {
         s: settings, projects: vec![], colls: vec![], vault_idx: vec![], notes: HashMap::new(), art: serde_json::Value::Null,
         images: HashMap::new(), recent: vec![], days: HashMap::new(), agents: vec![], status: None, slots: vec![], cur: None,
         cur_actions: vec![], last_page: "home".into(), msgs: vec![], notice: None, choices: HashMap::new(),
-        sys_dark: platform::system_dark().unwrap_or(true), roots: roots.clone(), act_started: false, prompts: HashMap::new(), chat_sid: None, brief, desk: None, tween: slint::Timer::default(), mic: None, sys: None, speech: None, clips: Default::default(), voice_until: None, stopped: None, submit_timer: slint::Timer::default(), key: None, live: None, live_sent: 0, live_base: String::new(), voice_msg: false, talking: false, chats_all: false, carry: None, voice_wait: false, streaming: false,
+        sys_dark: platform::system_dark().unwrap_or(true), roots: roots.clone(), act_started: false, prompts: HashMap::new(), usage: None, chat_sid: None, brief, desk: None, tween: slint::Timer::default(), mic: None, sys: None, speech: None, clips: Default::default(), voice_until: None, stopped: None, submit_timer: slint::Timer::default(), key: None, live: None, live_sent: 0, live_base: String::new(), voice_msg: false, talking: false, chats_all: false, carry: None, voice_wait: false, streaming: false,
         health: HashMap::new(), remote: HashMap::new(), pal_keys: vec![], proj_raw: vec![], proj_roadmap: None, sizes: HashMap::new(),
     }));
     apply_theme(&ui);
@@ -1923,7 +1996,11 @@ fn load_activity(ui: &AppWindow) {
 }
 
 fn show_activity(ui: &AppWindow, a: activity::Activity) {
-    with(|st| st.prompts = a.days.clone());
+    with(|st| {
+        st.prompts = a.days.clone();
+        st.usage = Some(a.projects.iter().map(|(r, p, t)| (r.clone(), (*p, *t))).collect());
+    });
+    show_health(ui); // the project page's "Last 90 days" cell
     let today = chrono::Local::now().date_naive();
     let s = activity::summary(&a.days, today);
     let best = s.best.map(|(d, n)| format!("{} · {n}", d.format("%-d %b"))).unwrap_or("—".into());
@@ -2445,6 +2522,17 @@ fn listen(ui: &AppWindow) {
 
 #[cfg(test)]
 mod zoom_tests {
+    #[test]
+    fn repo_urls_become_clone_targets() {
+        let t = |s: &str| super::clone_target(s).map(|(_, f)| f);
+        assert_eq!(t("https://github.com/me/app.git").as_deref(), Some("app"));
+        assert_eq!(t(" https://github.com/me/app/ ").as_deref(), Some("app"));
+        assert_eq!(t("git@github.com:me/my-app.git").as_deref(), Some("my-app"));
+        assert_eq!(t("ssh://git@host.org/team/tool").as_deref(), Some("tool"));
+        for no in ["my-app", "https://github.com", "https://github.com/me", "git@host", "https://h/o/..", "https://h/o/-x", "https://h/o/a b"] {
+            assert_eq!(t(no), None, "{no}");
+        }
+    }
     #[test]
     fn handover_keeps_the_newest_part() {
         let h = vec![("hi".to_string(), true), ("hello".to_string(), false)];

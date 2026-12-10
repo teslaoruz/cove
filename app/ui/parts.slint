@@ -273,6 +273,9 @@ export component Tile inherits Rectangle {
             HorizontalLayout {
                 spacing: 4px;
                 Text {
+                    // grows to its own width only, so the chips sit right after the name
+                    horizontal-stretch: 1;
+                    max-width: self.preferred-width;
                     text: root.item.name;
                     color: Theme.ink;
                     font-size: Theme.t-body;
@@ -280,6 +283,16 @@ export component Tile inherits Rectangle {
                     overflow: elide;
                 }
                 if root.item.pinned: Icon { d: Icons.pin; size: 13px; weight: 1.6px; color: Theme.faint; y: (parent.height - self.height) / 2; }
+                // a dev server or container running from it
+                if root.item.live != "": Rectangle {
+                    y: (parent.height - 17px) / 2;
+                    height: 17px;
+                    width: lv.preferred-width + 12px;
+                    border-radius: 8.5px;
+                    background: Theme.live.with-alpha(0.16);
+                    lv := Text { text: root.item.live; color: Theme.live; font-size: 11px; font-weight: 650; }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -298,17 +311,10 @@ export component Tile inherits Rectangle {
                     font-weight: root.item.state == "working" || root.item.state == "waiting" ? 600 : 400;
                     overflow: elide;
                 }
-                // a dev server or container running from it
-                if root.item.live != "": Rectangle {
-                    y: (parent.height - 17px) / 2;
-                    height: 17px;
-                    width: lv.preferred-width + 12px;
-                    border-radius: 8.5px;
-                    background: Theme.live.with-alpha(0.16);
-                    lv := Text { text: root.item.live; color: Theme.live; font-size: 11px; font-weight: 650; }
-                }
             }
         }
+        // play and ⋯ share one slot, so the hidden ⋯ costs no gap
+        HorizontalLayout {
         if root.has-sessions: Rectangle {
             y: (parent.height - 30px) / 2;
             width: 30px;
@@ -326,7 +332,7 @@ export component Tile inherits Rectangle {
         Rectangle {
             visible: root.hot || mta.has-hover;
             y: (parent.height - 30px) / 2;
-            width: self.visible ? 26px : 0px;
+            width: self.visible ? 30px : 0px;
             height: 30px;
             border-radius: 7px;
             background: mta.has-hover ? Theme.panel : transparent;
@@ -335,6 +341,7 @@ export component Tile inherits Rectangle {
                 clicked => { root.menu(root.item, root.absolute-position.x + root.width - 200px, root.absolute-position.y + 34px); }
                 mouse-cursor: pointer;
             }
+        }
         }
     }
 }
