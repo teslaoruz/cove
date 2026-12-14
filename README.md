@@ -11,7 +11,7 @@ It opens any project, new session or old one, in a single click.
 
 [![Latest release](https://img.shields.io/github/v/release/teslaoruz/cove?style=flat-square&color=7aa2ff)](https://github.com/teslaoruz/cove/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/teslaoruz/cove/release.yml?branch=main&style=flat-square&label=build)](https://github.com/teslaoruz/cove/actions/workflows/release.yml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-e5603a?style=flat-square)](#install)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-e5603a?style=flat-square)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust%20%2B%20Slint-orange?style=flat-square)](https://slint.dev)
 
@@ -35,13 +35,13 @@ One command installs Cove for your user account. You don't need admin or root ri
 irm https://github.com/teslaoruz/cove/releases/latest/download/install.ps1 | iex
 ```
 
-**Linux**: open a terminal and run:
+**Linux** or **macOS** (Apple Silicon): open a terminal and run:
 
 ```sh
 curl -fsSL https://github.com/teslaoruz/cove/releases/latest/download/install.sh | sh
 ```
 
-Then start **Cove** from the Start menu or your app menu, or run `cove` in a terminal.
+Then start **Cove** from the Start menu, your app menu or Launchpad, or run `cove` in a terminal. On macOS the app goes to `~/Applications/Cove.app`; macOS support is new and less tested than Linux and Windows.
 
 <details>
 <summary><b>What the installer does</b></summary>
@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/teslaoruz/cove/rel
 
 **Requirements**
 
-- 64-bit **Windows 10 or 11**, or 64-bit **Linux** with glibc 2.35 or newer. That covers Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch and openSUSE Tumbleweed.
+- 64-bit **Windows 10 or 11**, 64-bit **Linux** with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, openSUSE Tumbleweed), or **macOS 11+** on Apple Silicon. Intel Macs: build from source.
 - At least one coding agent: [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex](https://github.com/openai/codex) or [opencode](https://opencode.ai). Setup step 1 shows how to install one.
 
 ## Setup

@@ -1,7 +1,7 @@
 name: build
 
-# Every push to main checks that Linux and Windows build. A tag like v0.3.0 also publishes a release,
-# then installs it on fresh Linux and Windows machines with the one-line installers.
+# Every push to main checks that Linux, Windows and macOS build. A tag like v0.3.0 also publishes a release,
+# then installs it on fresh Linux, Windows and macOS machines with the one-line installers.
 on:
   push:
     branches: [main]
@@ -23,6 +23,9 @@ jobs:
             asset: cove-linux-x86_64.tar.gz
           - os: windows-latest
             asset: cove-windows-x86_64.zip
+          # Apple Silicon
+          - os: macos-latest
+            asset: cove-macos-arm64.tar.gz
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -42,7 +45,7 @@ jobs:
 
       # the tests use Unix paths
       - name: Test
-        if: runner.os == 'Linux'
+        if: runner.os != 'Windows'
         run: cargo test --release
 
       # the build cache keeps sherpa-onnx's build result but not the libraries it downloaded: fetch them again
@@ -55,11 +58,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
         run: |
+          target/release/cove --list > /dev/null
           mkdir -p pkg/cove
-          cp target/release/cove dist/install.sh dist/cove.desktop ../LICENSE pkg/cove/
+          cp target/release/cove dist/install.sh dist/cove.desktop dist/Info.plist ../LICENSE pkg/cove/
           cp ../assets/cove.svg pkg/cove/
           tar -C pkg -czf ${{ matrix.asset }} cove
 
@@ -107,12 +111,13 @@ jobs:
       - name: Checksums and installers
         run: |
           cp install.sh install.ps1 dist/
-          cd dist && sha256sum cove-linux-x86_64.tar.gz cove-windows-x86_64.zip > SHA256SUMS && cat SHA256SUMS
+          cd dist && sha256sum cove-linux-x86_64.tar.gz cove-windows-x86_64.zip cove-macos-arm64.tar.gz > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/cove-linux-x86_64.tar.gz
             dist/cove-windows-x86_64.zip
+            dist/cove-macos-arm64.tar.gz
             dist/SHA256SUMS
             dist/install.sh
             dist/install.ps1
@@ -124,11 +129,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
       COVE_VERSION: ${{ github.ref_name }}
     steps:
+      - name: macOS one-liner
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$COVE_VERSION/install.sh" | sh
+          test -x ~/.local/bin/cove
+          test -x ~/Applications/Cove.app/Contents/MacOS/cove
+          plutil -lint ~/Applications/Cove.app/Contents/Info.plist
+          ~/.local/bin/cove --list
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$COVE_VERSION/install.sh" | sh
+
       - name: Linux one-liner
         if: runner.os == 'Linux'
         run: |
