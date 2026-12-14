@@ -244,7 +244,7 @@ pub fn envelope(bytes: &[u8]) -> Vec<f32> {
         .chunks(frame.max(1) * 2)
         .map(|c| {
             let n = c.len() / 2;
-            (c.chunks_exact(2).map(|s| (i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).powi(2)).sum::<f32>() / n.max(1) as f32).sqrt()
+            (c.as_chunks::<2>().0.iter().map(|s| (i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).powi(2)).sum::<f32>() / n.max(1) as f32).sqrt()
         })
         .collect();
     let peak = env.iter().cloned().fold(0.0, f32::max).max(1e-4);

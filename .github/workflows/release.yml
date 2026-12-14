@@ -63,7 +63,7 @@ jobs:
         run: |
           target/release/cove --list > /dev/null
           mkdir -p pkg/cove
-          cp target/release/cove dist/install.sh dist/cove.desktop dist/Info.plist ../LICENSE pkg/cove/
+          cp target/release/cove dist/install.sh dist/cove.desktop dist/Info.plist dist/cove.icns ../LICENSE pkg/cove/
           cp ../assets/cove.svg pkg/cove/
           tar -C pkg -czf ${{ matrix.asset }} cove
 
@@ -141,6 +141,7 @@ jobs:
           test -x ~/.local/bin/cove
           test -x ~/Applications/Cove.app/Contents/MacOS/cove
           plutil -lint ~/Applications/Cove.app/Contents/Info.plist
+          test -s ~/Applications/Cove.app/Contents/Resources/cove.icns
           ~/.local/bin/cove --list
           curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$COVE_VERSION/install.sh" | sh
 

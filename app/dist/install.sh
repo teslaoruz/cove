@@ -17,6 +17,10 @@ if [ "$(uname -s)" = Darwin ]; then
     printf '#!/bin/sh\nexec "%s/cove" "$@"\n' "$bin" > "$app/MacOS/cove"
     chmod 755 "$app/MacOS/cove"
     cp "$here/Info.plist" "$app/Info.plist"
+    mkdir -p "$app/Resources"
+    cp "$here/cove.icns" "$app/Resources/cove.icns"
+    # Finder caches app icons: touching the bundle makes it read the new one
+    touch "$HOME/Applications/Cove.app"
     echo "Cove is installed. Start it from Launchpad or ~/Applications, or run: cove"
     case ":$PATH:" in
       *":$bin:"*) ;;

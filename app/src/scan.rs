@@ -74,10 +74,8 @@ pub fn resolve(cwd: &str, s: &Settings) -> Option<String> {
             }
         }
         let q = q.to_string_lossy().into_owned();
-        if q == cand || s.scan_dirs.iter().any(|d| is_inside(&q, &d.path)) {
-            if Path::new(&q).is_dir() && q != "/" {
-                return Some(q);
-            }
+        if (q == cand || s.scan_dirs.iter().any(|d| is_inside(&q, &d.path))) && Path::new(&q).is_dir() && q != "/" {
+            return Some(q);
         }
     }
     None
