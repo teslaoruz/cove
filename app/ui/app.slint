@@ -826,8 +826,8 @@ export component AppWindow inherits Window {
                                                     VerticalLayout {
                                                         alignment: center;
                                                         spacing: 0px;
-                                                        Text { text: c.item.name + "  ·  " + c.when; color: Theme.ink; font-size: Theme.t-small; font-weight: 650; overflow: elide; }
-                                                        Text { text: c.title; color: Theme.faint; font-size: 11px; overflow: elide; }
+                                                        Text { text: c.item.name; color: Theme.ink; font-size: Theme.t-small; font-weight: 650; overflow: elide; }
+                                                        Text { text: c.when + " · " + c.title; color: Theme.faint; font-size: 11px; overflow: elide; }
                                                     }
                                                 }
                                             }
@@ -1188,12 +1188,20 @@ cont(n) => { root.continue-project(n); }
                                         height: 18px;
                                         border-radius: 5px;
                                         border-width: 1.5px;
-                                        border-color: bta.has-hover ? Theme.live : Theme.faint;
-                                        background: bta.has-hover ? Theme.live.with-alpha(0.16) : transparent;
+                                        property <bool> hot: bta.has-hover || tfs.has-focus;
+                                        border-color: tfs.has-focus ? Theme.accent : hot ? Theme.live : Theme.faint;
+                                        background: hot ? Theme.live.with-alpha(0.16) : transparent;
                                         accessible-role: checkbox;
                                         accessible-label: "Done: " + t;
                                         accessible-action-default => { root.tick-todo(i); }
-                                        if bta.has-hover: Icon { d: Icons.check; size: 13px; weight: 2.2px; color: Theme.live; }
+                                        if hot: Icon { d: Icons.check; size: 13px; weight: 2.2px; color: Theme.live; }
+                                        // Tab reaches each box; Space or Enter ticks it
+                                        tfs := FocusScope {
+                                            key-pressed(e) => {
+                                                if e.text == " " || e.text == Key.Return { root.tick-todo(i); return accept; }
+                                                reject
+                                            }
+                                        }
                                         bta := TouchArea { mouse-cursor: pointer; clicked => { root.tick-todo(i); } }
                                     }
                                     Text { text: t; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; }
@@ -1660,33 +1668,40 @@ cont(n) => { root.continue-project(n); }
     if new-open: Rectangle {
         background: rgba(0, 0, 0, 0.45);
         TouchArea { }
-        Rectangle {
-            width: Math.min(520px, root.width - 40px);
-            height: np.preferred-height;
-            background: Theme.solid;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.hair;
-            drop-shadow-blur: 30px;
-            drop-shadow-color: rgba(0, 0, 0, 0.35);
-            np := VerticalLayout {
-                padding: 22px;
-                spacing: 8px;
-                Text { text: new-from-chat ? "Make it a project" : "New project"; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; }
-                Field { text: "Name"; }
-                LineEdit { text <=> new-name; placeholder-text: new-from-chat ? "my-new-project" : "my-new-project, or a GitHub URL to clone"; accepted => { root.create-project(new-name, new-location, new-prompt); } init => { self.focus(); } }
-                Field { text: "Location"; }
-                LineEdit { text <=> new-location; }
-                if !new-from-chat: Field { text: "What to build (optional)"; }
-                if !new-from-chat: LineEdit { text <=> new-prompt; placeholder-text: "A Flutter app that …"; }
-                if new-from-chat: Text { text: "The chat moves into the new folder and continues there in the terminal."; color: Theme.soft; wrap: word-wrap; }
-                if new-error != "": Text { text: new-error; color: Theme.warm; wrap: word-wrap; }
-                HorizontalLayout {
-                    padding-top: 8px;
+        // Esc from any field closes the dialog
+        FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Escape { new-open = false; return accept; }
+                reject
+            }
+            Rectangle {
+                width: Math.min(520px, root.width - 40px);
+                height: np.preferred-height;
+                background: Theme.solid;
+                border-radius: 16px;
+                border-width: 1px;
+                border-color: Theme.hair;
+                drop-shadow-blur: 30px;
+                drop-shadow-color: rgba(0, 0, 0, 0.35);
+                np := VerticalLayout {
+                    padding: 22px;
                     spacing: 8px;
-                    alignment: end;
-                    Btn { text: "Cancel"; clicked => { new-open = false; } }
-                    Btn { text: "Create"; primary: true; clicked => { root.create-project(new-name, new-location, new-prompt); } }
+                    Text { text: new-from-chat ? "Make it a project" : "New project"; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; }
+                    Field { text: "Name"; }
+                    LineEdit { text <=> new-name; placeholder-text: new-from-chat ? "my-new-project" : "my-new-project, or a GitHub URL to clone"; accepted => { root.create-project(new-name, new-location, new-prompt); } init => { self.focus(); } }
+                    Field { text: "Location"; }
+                    LineEdit { text <=> new-location; }
+                    if !new-from-chat: Field { text: "What to build (optional)"; }
+                    if !new-from-chat: LineEdit { text <=> new-prompt; placeholder-text: "A Flutter app that …"; }
+                    if new-from-chat: Text { text: "The chat moves into the new folder and continues there in the terminal."; color: Theme.soft; wrap: word-wrap; }
+                    if new-error != "": Text { text: new-error; color: Theme.warm; wrap: word-wrap; }
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        spacing: 8px;
+                        alignment: end;
+                        Btn { text: "Cancel"; clicked => { new-open = false; } }
+                        Btn { text: "Create"; primary: true; clicked => { root.create-project(new-name, new-location, new-prompt); } }
+                    }
                 }
             }
         }
