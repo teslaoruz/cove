@@ -1061,7 +1061,7 @@ fn ask(ui: &AppWindow, text: &str) {
     chat_send(ui, text)
 }
 
-/// A short order on one project: "open lexika", "run the geoai app", "continue ogal".
+/// A short order on one project: "open lexika", "run the geoai app", "continue quill".
 fn carry_out(ui: &AppWindow, i: usize, order: router::Order, text: &str) {
     let p = with(|st| st.projects[i].clone());
     if order == router::Order::Run {
