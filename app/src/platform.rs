@@ -41,55 +41,6 @@ pub fn system_dark() -> Option<bool> {
     Some(s.contains("dark"))
 }
 
-fn hex(s: &str) -> Option<(u8, u8, u8)> {
-    let s = s.trim().trim_start_matches('#');
-    if s.len() < 6 {
-        return None;
-    }
-    Some((u8::from_str_radix(&s[0..2], 16).ok()?, u8::from_str_radix(&s[2..4], 16).ok()?, u8::from_str_radix(&s[4..6], 16).ok()?))
-}
-
-/// The desktop accent colour: Noctalia's primary, the XDG portal's accent, or the Windows accent.
-pub fn accent() -> Option<(u8, u8, u8)> {
-    if let Some(home) = dirs::config_dir() {
-        if let Ok(s) = std::fs::read_to_string(home.join("noctalia/colors.json")) {
-            if let Some(c) = serde_json::from_str::<serde_json::Value>(&s).ok().and_then(|v| v["mPrimary"].as_str().and_then(hex)) {
-                return Some(c);
-            }
-        }
-    }
-    if cfg!(windows) {
-        let s = out("reg", &["query", r"HKCU\Software\Microsoft\Windows\DWM", "/v", "AccentColor"])?;
-        let v = u32::from_str_radix(s.split("0x").nth(1)?.trim(), 16).ok()?; // ABGR
-        return Some(((v & 0xff) as u8, (v >> 8 & 0xff) as u8, (v >> 16 & 0xff) as u8));
-    }
-    // portal: (<(dd d)>) as three doubles 0..1
-    let s = out("gdbus", &["call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.ReadOne", "org.freedesktop.appearance", "accent-color"])?;
-    let nums: Vec<f64> = s.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|x| x.parse().ok()).collect();
-    if nums.len() >= 3 && nums[..3].iter().all(|x| (0.0..=1.0).contains(x)) {
-        return Some(((nums[0] * 255.0) as u8, (nums[1] * 255.0) as u8, (nums[2] * 255.0) as u8));
-    }
-    None
-}
-
-pub fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
-    let lin = |c: u8| {
-        let c = c as f64 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-}
-
-pub fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
-    let (x, y) = (luminance(a), luminance(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
-}
-
-pub fn mix(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
-    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
-    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-}
-
 /// Name of a Linux compositor known to blur behind translucent windows, if one is running.
 pub fn blur_compositor() -> Option<&'static str> {
     if std::env::var_os("NIRI_SOCKET").is_some() {
@@ -105,26 +56,24 @@ pub fn blur_compositor() -> Option<&'static str> {
     None
 }
 
-/// Window tint opacity for a Glass setting.
+/// Window opacity for a See-through setting.
 pub fn glass_alpha(setting: &str) -> f32 {
-    let blur = cfg!(any(windows, target_os = "macos")) || blur_compositor().is_some();
     match setting {
-        "clear" => 0.46,
-        "frosted" => 0.64,
-        "solid" => 0.97,
-        _ => if blur { 0.64 } else { 0.97 }, // without blur a see-through window makes text unreadable
+        "clear" => 0.80,
+        "frosted" => 0.92,
+        _ => 1.0, // a page is easiest to read when nothing shows through
     }
 }
 
 pub fn glass_note() -> String {
     if cfg!(windows) {
-        "Glass uses Windows Mica.".into()
+        "What shows through is Windows Mica.".into()
     } else if cfg!(target_os = "macos") {
-        "Glass uses macOS vibrancy.".into()
+        "What shows through is blurred by macOS.".into()
     } else {
         match blur_compositor() {
-            Some(c) => format!("{c} blurs the desktop behind this window. Clear shows more of it, Solid none."),
-            None => "Glass needs a compositor that blurs behind windows (niri, KDE Plasma, Hyprland). Auto uses a solid window here.".into(),
+            Some(c) => format!("{c} blurs the desktop behind this window. Auto shows none of it."),
+            None => "This desktop does not blur behind windows, so Off reads best.".into(),
         }
     }
 }
@@ -147,15 +96,6 @@ pub fn copy(text: &str) -> bool {
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn contrast_of_black_on_white_is_21() {
-        assert!((contrast((0, 0, 0), (255, 255, 255)) - 21.0).abs() < 0.01);
-    }
 }
 
 /// The system's monospace family by name (code blocks and tables in chat replies).

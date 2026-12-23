@@ -232,20 +232,6 @@ pub fn punch_card(hours: &HashMap<String, u32>, today: NaiveDate) -> Grid {
     Grid { levels: levels(&vals), tips, months }
 }
 
-/// Prompts per hour of day over the last year.
-pub fn by_hour(hours: &HashMap<String, u32>, today: NaiveDate) -> [u64; 24] {
-    let since = (today - Duration::days(365)).format("%Y-%m-%d").to_string();
-    let mut out = [0u64; 24];
-    for (k, n) in hours {
-        if k[..10] >= *since {
-            if let Ok(h) = k[11..].parse::<usize>() {
-                out[h.min(23)] += *n as u64;
-            }
-        }
-    }
-    out
-}
-
 pub struct Summary {
     pub total: u64,
     pub active: usize,

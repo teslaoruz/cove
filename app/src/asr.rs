@@ -19,7 +19,7 @@ pub struct Heard {
     pub done: Vec<String>,
     pub now: String,
     pub ready: bool,
-    pub ended: bool, // listening stopped by itself (no microphone, or the models failed to load)
+    pub ended: bool, // all is heard after `finish`, or listening stopped by itself (no microphone, no model)
 }
 
 /// The model folder, if Parakeet and the voice detector are both in ~/.local/share/asr.
@@ -80,7 +80,8 @@ pub fn unload_if_idle(idle: Duration) {
 pub struct Live {
     heard: Arc<Mutex<Heard>>,
     stop: Arc<AtomicBool>,
-    _stream: cpal::Stream, // dropping it closes the microphone
+    deaf: Arc<AtomicBool>,
+    stream: Option<cpal::Stream>, // dropping it closes the microphone
 }
 
 impl Drop for Live {
@@ -135,7 +136,8 @@ impl Live {
         let (stream, rate) = capture(tx)?;
         let heard = Arc::new(Mutex::new(Heard::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (h, st) = (heard.clone(), stop.clone());
+        let deaf = Arc::new(AtomicBool::new(false));
+        let (h, st, df) = (heard.clone(), stop.clone(), deaf.clone());
         std::thread::spawn(move || {
             let end = |h: &Arc<Mutex<Heard>>| h.lock().unwrap().ended = true;
             // wait for the recognizer; what is said meanwhile waits in the channel and is heard once it is ready
@@ -165,8 +167,28 @@ impl Live {
                 let chunk = match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(c) => c,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(_) => return end(&h),
+                    // the microphone is closed: read what was still being said, up to the last word
+                    Err(_) => {
+                        vad.flush();
+                        while let Some(seg) = vad.front() {
+                            let t = decode(&rec, seg.samples());
+                            vad.pop();
+                            if !t.is_empty() { h.lock().unwrap().done.push(t); }
+                        }
+                        h.lock().unwrap().now.clear();
+                        return end(&h);
+                    }
                 };
+                if df.load(Ordering::Relaxed) {
+                    if !speech.is_empty() || vad.detected() {
+                        vad.reset();
+                        h.lock().unwrap().now.clear();
+                    }
+                    pending.clear();
+                    speech.clear();
+                    touch();
+                    continue;
+                }
                 pending.extend(resampler.as_ref().map(|r| r.resample(&chunk, false)).unwrap_or(chunk));
                 for w in windows(&mut pending) {
                     vad.accept_waveform(&w);
@@ -194,12 +216,32 @@ impl Live {
                 touch();
             }
         });
-        Some(Live { heard, stop, _stream: stream })
+        Some(Live { heard, stop, deaf, stream: Some(stream) })
+    }
+
+    /// Close the microphone; `ended` is set once the last words are read.
+    pub fn finish(&mut self) {
+        self.stream = None;
+    }
+
+    /// Hear nothing for now: muted, or Cove itself is speaking.
+    pub fn set_deaf(&self, on: bool) {
+        self.deaf.store(on, Ordering::Relaxed);
     }
 
     pub fn heard(&self) -> Heard {
         self.heard.lock().map(|h| h.clone()).unwrap_or_default()
     }
+}
+
+/// What is said in a WAV file, for tests of the voice.
+#[cfg(test)]
+pub fn read_file(f: &std::path::Path) -> String {
+    let (rec, w) = (load(&installed().unwrap()).unwrap(), sherpa_onnx::Wave::read(&f.to_string_lossy()).unwrap());
+    let s = rec.create_stream();
+    s.accept_waveform(w.sample_rate(), w.samples());
+    rec.decode(&s);
+    s.get_result().unwrap().text
 }
 
 #[cfg(test)]

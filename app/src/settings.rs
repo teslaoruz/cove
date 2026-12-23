@@ -32,8 +32,6 @@ pub struct Settings {
     pub hidden: Vec<String>,
     pub sidebar_collapsed: bool,
     pub chat_dir: String,     // where hub chats run, "" = ~/Chats
-    pub talkback: bool,       // speak replies in Chat mode
-    pub auto_send: bool,      // send a dictated message once Handy has typed it
     pub voice_engine: String, // auto | kokoro | piper | espeak
     pub voice: String,        // Kokoro voice, e.g. af_heart
     pub voice_speed: f32,     // 1 = normal
@@ -45,6 +43,8 @@ pub struct Settings {
     pub mail: bool,           // Inbox: ask claude for unread mail and events; off until the user turns it on
     pub window_titles: bool,  // name agent terminal windows after their project
     pub notify: bool,         // a desktop notification when an agent finishes or needs you
+    pub general: String,      // the chat of the General tab, and the day it began
+    pub general_day: String,
 }
 
 impl Default for Settings {
@@ -65,8 +65,6 @@ impl Default for Settings {
             hidden: vec![],
             sidebar_collapsed: false,
             chat_dir: String::new(),
-            talkback: true,
-            auto_send: true,
             voice_engine: "auto".into(),
             voice: "af_heart".into(),
             voice_speed: 1.0,
@@ -78,16 +76,19 @@ impl Default for Settings {
             local_model: String::new(),
             window_titles: true,
             notify: true,
+            general: String::new(),
+            general_day: String::new(),
         }
     }
 }
 
 /// First-run guess: common code folders in the home folder.
 fn default_scan_dirs(home: &Path) -> Vec<ScanDir> {
+    let mut seen: Vec<PathBuf> = vec![]; // ~/Code and ~/code are one folder on macOS and Windows
     ["Projects", "projects", "code", "Code", "dev", "src", "repos", "source/repos"]
         .iter()
         .map(|name| home.join(name))
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir() && p.canonicalize().is_ok_and(|c| if seen.contains(&c) { false } else { seen.push(c); true }))
         .map(|p| ScanDir { path: p.to_string_lossy().into(), collection: "Projects".into(), all: true })
         .collect()
 }
@@ -111,26 +112,58 @@ pub fn legacy_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("claude-launcher")
 }
 
+/// Replace a file in one step: a crash never leaves half of it.
+pub fn write_whole(f: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = f.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, f)
+}
+
+/// Read a JSON file the user may have edited. One that does not parse gives defaults, and is first copied to
+/// <name>.broken: the next save would otherwise replace it, with everything in it.
+pub fn read_kept<T: serde::de::DeserializeOwned + Default>(f: &Path) -> T {
+    let Ok(b) = std::fs::read(f) else { return T::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|e| {
+        let kept = f.with_extension("json.broken");
+        eprintln!("{} does not parse ({e}); using defaults, your file is kept as {}", f.display(), kept.display());
+        if let Err(e) = std::fs::copy(f, &kept) { eprintln!("could not keep it: {e}"); }
+        T::default()
+    })
+}
+
+/// `~` and `~/x` as full paths; anything else as it is.
+pub fn expand(p: &str) -> String {
+    let p = p.trim();
+    match p.strip_prefix('~') {
+        Some(r) if r.is_empty() || r.starts_with(['/', '\\']) => format!("{}{r}", dirs::home_dir().unwrap_or_default().display()),
+        _ => p.to_string(),
+    }
+}
+
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(config_dir().join("settings.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        read_kept(&config_dir().join("settings.json"))
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         let dir = config_dir();
         std::fs::create_dir_all(&dir)?;
-        let tmp = dir.join("settings.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(tmp, dir.join("settings.json")) // atomic: a crash never leaves half a file
+        write_whole(&dir.join("settings.json"), &serde_json::to_string_pretty(self)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_broken_file_is_kept() {
+        let f = std::env::temp_dir().join(format!("cove-set-{}.json", std::process::id()));
+        std::fs::write(&f, "{ \"agent\": \"codex\", }").unwrap();
+        assert_eq!(read_kept::<Settings>(&f).agent, "claude");
+        let kept = f.with_extension("json.broken");
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("codex"));
+        let _ = (std::fs::remove_file(f), std::fs::remove_file(kept));
+    }
     #[test]
     fn missing_fields_take_defaults() {
         let s: Settings = serde_json::from_str(r#"{"agent":"codex"}"#).unwrap();

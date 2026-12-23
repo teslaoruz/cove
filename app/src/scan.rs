@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub root: String,
     pub name: String,
@@ -85,9 +85,7 @@ pub fn resolve(cwd: &str, s: &Settings) -> Option<String> {
 pub fn extra_paths() -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for f in [config_dir().join("projects.json"), legacy_dir().join("projects.json")] {
-        if let Ok(v) = fs::read_to_string(f).map(|s| serde_json::from_str::<Vec<String>>(&s).unwrap_or_default()) {
-            out.extend(v.into_iter().filter(|p| Path::new(p).is_dir()));
-        }
+        out.extend(crate::settings::read_kept::<Vec<String>>(&f).into_iter().filter(|p| Path::new(p).is_dir()));
     }
     out.sort();
     out.dedup();
@@ -96,11 +94,11 @@ pub fn extra_paths() -> Vec<String> {
 
 pub fn add_extra(path: &str) -> std::io::Result<()> {
     let f = config_dir().join("projects.json");
-    let mut v: Vec<String> = fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut v: Vec<String> = crate::settings::read_kept(&f);
     if !v.iter().any(|p| p == path) {
         v.push(path.into());
         fs::create_dir_all(config_dir())?;
-        fs::write(f, serde_json::to_string_pretty(&v)?)?;
+        crate::settings::write_whole(&f, &serde_json::to_string_pretty(&v)?)?;
     }
     Ok(())
 }
@@ -249,8 +247,13 @@ pub fn collections(s: &Settings) -> Vec<String> {
 
 // ---- sessions ---------------------------------------------------------------
 
-/// Text of a user message, or None for tool results, commands and other non-typed input.
+/// Text of a user message on one line, or None for tool results, commands and other non-typed input.
 pub fn user_text(v: &Value) -> Option<String> {
+    typed_text(v).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The same with its line breaks, as it was typed.
+pub fn typed_text(v: &Value) -> Option<String> {
     let flag = |k: &str| v.get(k).and_then(|m| m.as_bool()) == Some(true);
     // meta lines and the summaries Claude Code writes when it compacts a session were not typed by the user
     if v.get("type")?.as_str()? != "user" || flag("isMeta") || flag("isCompactSummary") || flag("isVisibleInTranscriptOnly") {
@@ -259,11 +262,11 @@ pub fn user_text(v: &Value) -> Option<String> {
     let c = v.get("message")?.get("content")?;
     let t = match c {
         Value::String(s) => s.clone(),
-        Value::Array(a) => a.iter().filter_map(|x| x.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join(" "),
+        Value::Array(a) => a.iter().filter_map(|x| x.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n"),
         _ => return None,
     };
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!t.is_empty() && !t.starts_with('<')).then_some(t)
+    let t = crate::assist::typed(&t);
+    (!t.is_empty() && !t.starts_with('<')).then(|| t.to_string())
 }
 
 /// First thing typed in a session; stops reading as soon as it is found (files can be 75 MB).
@@ -277,6 +280,54 @@ pub fn first_prompt(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The end of a Claude Code session's log (the files grow to 75 MB), newest line first.
+fn last_lines(cwd: &str, id: &str) -> Vec<Value> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 512 * 1024;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = fs::File::open(claude_dir().join("projects").join(encode(cwd)).join(format!("{id}.jsonl")))?;
+        let n = f.metadata()?.len();
+        f.seek(SeekFrom::Start(n.saturating_sub(TAIL)))?;
+        let mut b = vec![];
+        f.read_to_end(&mut b)?;
+        Ok(b)
+    };
+    if id.is_empty() { return vec![]; }
+    String::from_utf8_lossy(&read().unwrap_or_default()).lines().rev().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// What was last typed in a session, "" when it is not near its end.
+pub fn last_prompt(cwd: &str, id: &str) -> String {
+    last_lines(cwd, id).iter().find_map(user_text).unwrap_or_default()
+}
+
+/// What a session that waits wants to know: the question it put, the command it may not run by itself, or the
+/// question its last words end in.
+pub fn last_question(cwd: &str, id: &str) -> String {
+    question_in(&last_lines(cwd, id))
+}
+
+fn question_in(newest_first: &[Value]) -> String {
+    for v in newest_first {
+        if user_text(v).is_some() { return String::new(); } // nothing said since the last prompt
+        if v["type"] != "assistant" { continue; }
+        for b in v["message"]["content"].as_array().into_iter().flatten().rev() {
+            let i = &b["input"];
+            match (b["type"].as_str(), b["name"].as_str()) {
+                (Some("tool_use"), Some("AskUserQuestion")) => return i["questions"][0]["question"].as_str().unwrap_or("").to_string(),
+                (Some("tool_use"), Some("ExitPlanMode")) => return "Is this plan all right?".into(),
+                (Some("tool_use"), Some(tool)) => {
+                    let what = ["description", "command", "file_path", "url"].iter().find_map(|k| i[*k].as_str()).unwrap_or("");
+                    return if what.is_empty() { format!("May I use {tool}?") } else { format!("May I use {tool}: {}?", crate::info::clip(what, 120)) };
+                }
+                (Some("text"), _) => return b["text"].as_str().unwrap_or("").lines().rev().find(|l| l.trim_end().ends_with('?')).unwrap_or("").trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    String::new()
 }
 
 #[derive(Clone, Debug)]
@@ -315,46 +366,13 @@ pub fn project_sessions(p: &Project, n: usize) -> Vec<Session> {
     sessions_of(&[p], n)
 }
 
-/// Local date a session started: first ISO timestamp in its first lines, else the file's mtime.
-pub fn start_day(path: &Path) -> String {
-    if let Ok(fh) = fs::File::open(path) {
-        for line in BufReader::new(fh).lines().take(20).map_while(Result::ok) {
-            if let Some(i) = line.find("\"timestamp\":\"") {
-                let ts = &line[i + 13..];
-                if let Some(end) = ts.find('"') {
-                    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(&ts[..end]) {
-                        return t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
-                    }
-                }
-            }
-        }
-    }
-    day_of(mtime(path))
-}
-
 pub fn day_of(secs: f64) -> String {
     chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
-/// Sessions started per local day, over all projects.
-pub fn day_counts(projects: &[Project]) -> HashMap<String, u32> {
-    let mut out = HashMap::new();
-    for p in projects {
-        for d in &p.dirs {
-            for f in jsonl_files(d) {
-                *out.entry(start_day(&f)).or_insert(0) += 1;
-            }
-        }
-        for r in &p.recs {
-            *out.entry(day_of(r.prompts.first().copied().unwrap_or(r.updated))).or_insert(0) += 1;
-        }
-    }
-    out
-}
-
 pub fn ago(secs: f64) -> String {
-    let now = chrono::Local::now().timestamp() as f64;
-    let d = ((now - secs) / 86400.0).floor() as i64;
+    let day = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|t| t.with_timezone(&chrono::Local).date_naive()).unwrap_or_default();
+    let d = (chrono::Local::now().date_naive() - day(secs as i64)).num_days(); // calendar days: last evening is yesterday
     match d {
         i64::MIN..=0 => "today".into(),
         1 => "yesterday".into(),
@@ -407,6 +425,26 @@ mod tests {
         assert_eq!(user_text(&cmd), None);
     }
 
+    #[test]
+    fn a_waiting_session_says_what_it_asks() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let typed = v(r#"{"type":"user","message":{"content":"add a report"}}"#);
+        let ask = v(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Two ways."},{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Which database?"}]}}]}}"#);
+        let bash = v(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rm x","description":"Remove x"}}]}}"#);
+        let text = v(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done.\nShall I push it?"}]}}"#);
+        assert_eq!(question_in(&[ask, typed.clone()]), "Which database?");
+        assert_eq!(question_in(&[bash]), "May I use Bash: Remove x?");
+        assert_eq!(question_in(&[text.clone()]), "Shall I push it?");
+        assert_eq!(question_in(&[typed, text]), "");
+    }
+
+    #[test]
+    fn last_evening_is_yesterday() {
+        use chrono::TimeZone;
+        let late = chrono::Local::now().date_naive().pred_opt().unwrap().and_hms_opt(23, 59, 0).unwrap();
+        assert_eq!(ago(chrono::Local.from_local_datetime(&late).latest().unwrap().timestamp() as f64), "yesterday");
+        assert_eq!(ago(chrono::Local::now().timestamp() as f64), "today");
+    }
     #[test]
     fn initials_from_words() {
         assert_eq!(initials("project-hub"), "PH");

@@ -39,7 +39,7 @@ pub fn chat_dir() -> PathBuf {
 }
 
 /// A session id as a bare file stem: nothing that could reach outside the sessions folder.
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') // opencode ids are ses_…
 }
 
@@ -100,12 +100,18 @@ fn sessions_dir() -> PathBuf {
     claude_dir().join("projects").join(encode(&chat_dir().to_string_lossy()))
 }
 
+/// A chat's first message as its title, without the facts Cove sent along. Some agents keep only the start of it.
+fn title(t: &str) -> String {
+    let t = crate::assist::typed(t);
+    if t.starts_with("<cove-") { "Chat".into() } else { t.to_string() }
+}
+
 /// Chat sessions, newest first: (id, title, mtime).
 pub fn list(n: usize) -> Vec<(String, String, f64)> {
     let a = agent();
     if a != "claude" {
         let here = chat_dir().to_string_lossy().into_owned();
-        let mut v: Vec<(String, String, f64)> = crate::agents::load(&a).into_iter().filter(|r| r.cwd == here && !r.title.is_empty()).map(|r| (r.id, r.title, r.updated)).collect();
+        let mut v: Vec<(String, String, f64)> = crate::agents::load(&a).into_iter().filter(|r| r.cwd == here && !r.title.is_empty()).map(|r| (r.id, title(&r.title), r.updated)).collect();
         v.sort_by(|a, b| b.2.total_cmp(&a.2));
         v.truncate(n);
         return v;
@@ -119,28 +125,41 @@ pub fn list(n: usize) -> Vec<(String, String, f64)> {
     v
 }
 
-/// The typed messages and text replies of a chat, oldest first: (text, from the user).
-pub fn history(id: &str) -> Vec<(String, bool)> {
+/// The typed messages and text replies of a chat, oldest first: (text, from the user, when: 0 = not known).
+pub fn history(id: &str) -> Vec<(String, bool, i64)> {
     use std::io::BufRead;
+    let clean = |h: Vec<(String, bool)>| h.into_iter().map(|(t, u)| if u { (crate::assist::typed(&t).to_string(), u, 0) } else { (t, u, 0) }).collect();
     match agent().as_str() {
-        "opencode" => return crate::agents::opencode_history(id),
-        "codex" => return crate::agents::codex_history(id),
+        "opencode" => return clean(crate::agents::opencode_history(id)),
+        "codex" => return clean(crate::agents::codex_history(id)),
         _ => {}
     }
     let Ok(fh) = fs::File::open(sessions_dir().join(format!("{id}.jsonl"))) else { return vec![] };
     let mut out = vec![];
     for line in std::io::BufReader::new(fh).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-        if let Some(t) = crate::scan::user_text(&v) {
-            out.push((t, true));
+        let at = v["timestamp"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp());
+        if let Some(t) = crate::scan::typed_text(&v) {
+            out.push((t, true, at));
         } else if v["type"] == "assistant" {
             let t: String = v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
             if !t.trim().is_empty() {
-                out.push((t.trim().to_string(), false));
+                out.push((t.trim().to_string(), false, at));
             }
         }
     }
     out
+}
+
+/// Whether these lines of an agent's output or log show it used a tool. The chat's only tools read the web, so
+/// then a reply may repeat instructions from a page.
+fn web_in<'a>(mut lines: impl Iterator<Item = &'a str>) -> bool {
+    lines.any(|l| ["\"tool_use\"", "\"type\":\"tool\"", "\"web_search\"", "\"web_search_call\""].iter().any(|k| l.contains(k)))
+}
+
+/// Whether a stored chat read the web. Only Claude Code's log is checked; other agents count as yes.
+pub fn read_web(id: &str) -> bool {
+    agent() != "claude" || !valid_id(id) || fs::read(sessions_dir().join(format!("{id}.jsonl"))).map_or(true, |b| web_in(String::from_utf8_lossy(&b).lines()))
 }
 
 /// Run an agent with `text` on stdin and hand each line of its answer to `line` as it arrives; at most `secs`.
@@ -224,20 +243,26 @@ impl Reply {
 /// Called with the whole reply so far, each time it grows.
 pub type Partial = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
+pub struct Answer {
+    pub sid: String,
+    pub text: String,
+    pub model: String,
+    pub web: bool, // it read the web for this
+}
+
 /// Send one message to the chat agent; resumes `sid` when given. `on` sees the reply as it is written.
-/// Returns (session id, reply, model).
 // The chat reads outside text (web pages, mail), so no agent may run commands or edit files from it.
-pub fn send(sid: Option<&str>, text: &str, on: Partial) -> Result<(String, String, String), String> {
+pub fn send(sid: Option<&str>, text: &str, on: Partial) -> Result<Answer, String> {
     fs::create_dir_all(chat_dir()).map_err(|e| e.to_string())?;
     match agent().as_str() {
-        "opencode" => send_opencode(sid, text, &on).map(|(s, r)| { let m = crate::agents::model_of("opencode", &s).unwrap_or_default(); (s, r, m) }),
-        "codex" => send_codex(sid, text, &on).map(|(s, r)| { let m = crate::agents::model_of("codex", &s).unwrap_or_default(); (s, r, m) }),
+        "opencode" => send_opencode(sid, text, &on).map(|a| Answer { model: crate::agents::model_of("opencode", &a.sid).unwrap_or_default(), ..a }),
+        "codex" => send_codex(sid, text, &on).map(|a| Answer { model: crate::agents::model_of("codex", &a.sid).unwrap_or_default(), ..a }),
         "claude" => send_claude(sid, text, &on),
         _ => Err("Chat works with Claude Code, Codex and opencode. Pick one at the bottom of the sidebar.".into()),
     }
 }
 
-fn send_claude(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String, String), String> {
+fn send_claude(sid: Option<&str>, text: &str, on: &Partial) -> Result<Answer, String> {
     let claude = crate::launch::which("claude").ok_or("The chat needs Claude Code (claude) on PATH.")?;
     let mut c = crate::platform::bg(claude);
     crate::launch::subscription_only(&mut c);
@@ -249,7 +274,10 @@ fn send_claude(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, S
     if let Some(s) = sid {
         c.args(["--resume", s]);
     }
-    let lines = collect(c, text, on)?;
+    claude_answer(&collect(c, text, on)?)
+}
+
+fn claude_answer(lines: &[String]) -> Result<Answer, String> {
     let model = lines.iter().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok().filter(|v| v["type"] == "system").and_then(|v| v["model"].as_str().map(str::to_string))).unwrap_or_default();
     let result = lines.iter().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok().filter(|v| v["type"] == "result"));
     let v = result.ok_or_else(|| "Claude Code did not answer. Is it signed in?".to_string())?;
@@ -257,14 +285,68 @@ fn send_claude(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, S
     if v["is_error"] == true {
         return Err(v["result"].as_str().unwrap_or("Claude Code could not answer.").to_string());
     }
-    Ok((sid, v["result"].as_str().unwrap_or("").trim().to_string(), model))
+    Ok(Answer { sid, text: v["result"].as_str().unwrap_or("").trim().to_string(), model, web: web_in(lines.iter().map(String::as_str)) })
+}
+
+/// Claude Code kept running for the length of a call. A message to it is answered within a second or two; starting it
+/// for each message takes several. The user's own settings stay out of it: their hooks and connectors cost seconds.
+pub struct Line {
+    child: std::sync::Mutex<std::process::Child>,
+    io: std::sync::Mutex<(std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>,
+}
+
+impl Line {
+    /// None when the chat agent has no such mode: a call then asks it message by message.
+    pub fn open() -> Option<Line> {
+        if agent() != "claude" { return None; }
+        fs::create_dir_all(chat_dir()).ok()?;
+        let mut c = crate::platform::bg(crate::launch::which("claude")?);
+        crate::launch::subscription_only(&mut c);
+        if let Some((args, env)) = local() { c.args(args).envs(env); }
+        c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--effort", "low"]);
+        c.args(["--setting-sources", "", "--strict-mcp-config", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch", "--permission-mode", "dontAsk"]);
+        let mut ch = c.current_dir(chat_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let io = (ch.stdin.take()?, std::io::BufReader::new(ch.stdout.take()?));
+        Some(Line { child: ch.into(), io: io.into() })
+    }
+
+    /// One message and its answer; `on` sees the reply as it is written. Ends early when the call does.
+    pub fn ask(&self, text: &str, on: Partial) -> Result<Answer, String> {
+        use std::io::BufRead;
+        let gone = || "The call was cut off.".to_string();
+        let mut io = self.io.lock().map_err(|_| gone())?;
+        writeln!(io.0, "{}", serde_json::json!({ "type": "user", "message": { "role": "user", "content": text } })).map_err(|_| gone())?;
+        io.0.flush().map_err(|_| gone())?;
+        let (mut reply, mut lines, mut line) = (Reply::default(), vec![], String::new());
+        loop {
+            line.clear();
+            if io.1.read_line(&mut line).map_err(|_| gone())? == 0 { return Err(gone()); }
+            if reply.feed(&line) { on(&reply.text()); }
+            let end = serde_json::from_str::<serde_json::Value>(&line).is_ok_and(|v| v["type"] == "result");
+            lines.push(line.clone());
+            if end { return claude_answer(&lines); }
+        }
+    }
+
+    pub fn hang_up(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.hang_up();
+    }
 }
 
 /// opencode's permission rules for the chat: web tools only.
 // shortcut: these rules were accepted by opencode 2.2 but not yet seen blocking a tool; check before relying on them.
 const OPENCODE_CHAT_CONFIG: &str = r#"{"permission":{"*":"deny","bash":"deny","shell":"deny","edit":"deny","webfetch":"allow","websearch":"allow"}}"#;
 
-fn send_opencode(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String), String> {
+fn send_opencode(sid: Option<&str>, text: &str, on: &Partial) -> Result<Answer, String> {
     let bin = crate::launch::which("opencode").ok_or("The chat needs opencode on PATH.")?;
     let mut c = crate::platform::bg(bin);
     // --standalone: a private server, so these permission rules apply instead of the background service's own
@@ -279,7 +361,8 @@ fn send_opencode(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String,
     if let Some(s) = sid {
         c.args(["--session", s]);
     }
-    parse_opencode(collect(c, text, on)?.join("\n").as_bytes())
+    let out = collect(c, text, on)?.join("\n");
+    parse_opencode(out.as_bytes()).map(|(sid, text)| Answer { sid, text, model: String::new(), web: web_in(out.lines()) })
 }
 
 /// opencode prints one JSON event per line: text parts carry the reply, every event carries the session id.
@@ -304,7 +387,7 @@ fn parse_opencode(out: &[u8]) -> Result<(String, String), String> {
     }
 }
 
-fn send_codex(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, String), String> {
+fn send_codex(sid: Option<&str>, text: &str, on: &Partial) -> Result<Answer, String> {
     let bin = crate::launch::which("codex").ok_or("The chat needs Codex (codex) on PATH.")?;
     let mut c = crate::platform::bg(bin);
     // read-only sandbox; ~/Chats is not a git repository
@@ -332,7 +415,7 @@ fn send_codex(sid: Option<&str>, text: &str, on: &Partial) -> Result<(String, St
     let reply = parts.join("\n\n").trim().to_string();
     match (sid, err) {
         (_, Some(e)) if reply.is_empty() => Err(format!("Codex: {e}")),
-        (Some(s), _) => Ok((s, reply)),
+        (Some(sid), _) => Ok(Answer { sid, text: reply, model: String::new(), web: web_in(out.lines()) }),
         _ => Err("Codex did not answer. Is it signed in? Run codex login in a terminal.".into()),
     }
 }
@@ -362,6 +445,11 @@ mod tests {
         assert!(r.feed(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"two"}}}"#));
         assert_eq!(r.text(), "one two");
         assert!(!r.feed(r#"{"type":"assistant"}"#), "only lines that add text report");
+    }
+    #[test]
+    fn web_use_is_seen() {
+        assert!(super::web_in([r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebFetch"}]}}"#].into_iter()));
+        assert!(!super::web_in([r#"{"type":"system","tools":["WebSearch"]}"#, r#"{"type":"result","usage":{"server_tool_use":{"web_search_requests":0}}}"#].into_iter()));
     }
     #[test]
     fn reads_opencode_events() {

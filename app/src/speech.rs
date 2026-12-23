@@ -40,8 +40,7 @@ pub fn generation() -> u64 {
 
 impl Speech {
     pub fn level(&self) -> f32 {
-        let i = (self.start.elapsed().as_millis() / 20) as usize;
-        self.clip.env.get(i).copied().unwrap_or(0.0)
+        self.clip.env.get((self.start.elapsed().as_millis() / 20) as usize).copied().unwrap_or(0.0)
     }
     pub fn done(&mut self) -> bool {
         if self.clip.env.is_empty() {
@@ -128,11 +127,12 @@ pub fn kokoro() -> Option<(PathBuf, PathBuf)> {
 
 /// The Kokoro voice, kept loaded (about 350 MB) so a reply starts speaking at once; keyed by its lexicon (US or UK
 /// English), which the chosen voice decides.
-static KOKORO: Mutex<Option<(bool, Arc<sherpa_onnx::OfflineTts>)>> = Mutex::new(None);
+type Kokoro = Arc<(sherpa_onnx::OfflineTts, crate::say::Lexicon)>;
+static KOKORO: Mutex<Option<(bool, Kokoro)>> = Mutex::new(None);
 static KOKORO_LOADING: AtomicBool = AtomicBool::new(false);
 static KOKORO_USED: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn kokoro_tts(uk: bool) -> Option<Arc<sherpa_onnx::OfflineTts>> {
+fn kokoro_tts(uk: bool) -> Option<Kokoro> {
     *KOKORO_USED.lock().unwrap() = Some(Instant::now());
     if let Some((k, t)) = KOKORO.lock().unwrap().as_ref() {
         if *k == uk {
@@ -141,18 +141,19 @@ fn kokoro_tts(uk: bool) -> Option<Arc<sherpa_onnx::OfflineTts>> {
     }
     let (m, model) = kokoro()?;
     KOKORO_LOADING.store(true, Ordering::SeqCst);
+    let words = if uk { "lexicon-gb-en.txt" } else { "lexicon-us-en.txt" };
     let path = |f: &str| Some(m.join(f).to_string_lossy().into_owned());
     let mut c = sherpa_onnx::OfflineTtsConfig::default();
     c.model.kokoro = sherpa_onnx::OfflineTtsKokoroModelConfig {
         model: Some(model.to_string_lossy().into_owned()),
         voices: path("voices.bin"),
         tokens: path("tokens.txt"),
-        lexicon: path(if uk { "lexicon-gb-en.txt" } else { "lexicon-us-en.txt" }),
+        lexicon: path(words),
         length_scale: 1.0,
         ..Default::default()
     };
     c.model.num_threads = 8; // fp32 on 8 threads speaks ~3x faster than real time here
-    let t = sherpa_onnx::OfflineTts::create(&c).map(Arc::new);
+    let t = sherpa_onnx::OfflineTts::create(&c).zip(crate::say::Lexicon::load(&m.join(words))).map(Arc::new);
     if let Some(t) = &t {
         *KOKORO.lock().unwrap() = Some((uk, t.clone()));
     }
@@ -160,7 +161,7 @@ fn kokoro_tts(uk: bool) -> Option<Arc<sherpa_onnx::OfflineTts>> {
     t
 }
 
-/// Load the voice in the background, ahead of a reply (talk mode, Talk back).
+/// Load the voice in the background, ahead of a reply.
 pub fn preload_voice(v: &Voice) {
     let uk = v.voice.starts_with('b');
     if (v.engine == "auto" || v.engine == "kokoro") && !KOKORO_LOADING.load(Ordering::SeqCst) && KOKORO.lock().unwrap().as_ref().is_none_or(|(k, _)| *k != uk) {
@@ -177,9 +178,11 @@ pub fn unload_voice_if_idle(idle: Duration) {
 
 fn kokoro_synth(text: &str, wav: &str, v: &Voice) -> bool {
     let Some(tts) = kokoro_tts(v.voice.starts_with('b')) else { return false };
+    let sounds = tts.1.sentences(text);
+    if sounds.is_empty() { return false; } // not English: another voice may do it
     let sid = KOKORO_SIDS.iter().position(|x| *x == v.voice).unwrap_or(3) as i32;
-    let g = sherpa_onnx::GenerationConfig { sid, speed: v.speed.clamp(0.5, 2.0), ..Default::default() };
-    match tts.generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>) {
+    let g = sherpa_onnx::GenerationConfig { sid, speed: v.speed.clamp(0.5, 2.0), phoneme_codepoints: Some(sounds), ..Default::default() };
+    match tts.0.generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>) {
         Some(a) => sherpa_onnx::write(wav, a.samples(), a.sample_rate()),
         None => false,
     }
@@ -252,6 +255,39 @@ pub fn envelope(bytes: &[u8]) -> Vec<f32> {
     env
 }
 
+/// A voice that says sentences in the order they are given, each as soon as it is ready. `each` gets None for one that
+/// could not be spoken or was cut off. It lasts as long as its sender.
+pub fn talker(v: Voice, each: impl Fn(u64, Option<Clip>) + Send + 'static) -> std::sync::mpsc::Sender<(u64, String)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(cache_dir());
+        let warm = cache_dir().join("speech-warm.wav");
+        synth("Hello.", &warm, &v); // the first sentence takes seconds longer than the rest: not while someone waits
+        let _ = std::fs::remove_file(&warm);
+        for (k, (generation, text)) in rx.iter().enumerate() {
+            let wav = cache_dir().join(format!("speech-call-{generation}-{k}.wav"));
+            let ok = GENERATION.load(Ordering::SeqCst) == generation && synth(&text, &wav, &v);
+            if !ok { let _ = std::fs::remove_file(&wav); }
+            each(generation, ok.then(|| Clip { env: envelope(&std::fs::read(&wav).unwrap_or_default()), wav, generation }));
+        }
+    });
+    tx
+}
+
+/// What of a growing reply can be said now: the whole sentences after `from`, at the end all that is left.
+/// The very first part may end at a comma, so that an answer starts soon. Returns the text and where the next part starts.
+pub fn ready(reply: &str, from: usize, end: bool) -> Option<(String, usize)> {
+    let rest = reply.get(from..)?;
+    let to = if end { rest.len() } else {
+        let ends = |marks: &'static [char]| rest.char_indices().zip(rest.char_indices().skip(1)).filter(move |((_, c), (_, n))| (marks.contains(c) && n.is_whitespace()) || *c == '\n').map(|(_, (j, _))| j);
+        ends(&['.', '!', '?', ':', '…']).last().or_else(|| ends(&[',', ';']).find(|j| from == 0 && *j > 24))?
+    };
+    let text = speakable(&rest[..to]);
+    // a few letters ("1.", "Hm.") sound cut off alone: they wait for the next sentence
+    if !end && text.len() < 12 { return None; }
+    Some((text, from + to))
+}
+
 /// Readable text in pieces that grow: the first sentence alone, so the voice starts at once, then larger
 /// pieces that are synthesised while the earlier ones play.
 pub fn pieces(text: &str) -> Vec<String> {
@@ -307,7 +343,33 @@ pub fn play(clip: Clip) -> Option<Speech> {
 
 #[cfg(test)]
 mod tests {
+    /// Speaks and listens to itself: `SAY="…" cargo test -- --ignored heard --nocapture`. Needs both models.
+    #[test]
+    #[ignore]
+    fn heard() {
+        let v = Voice { engine: "kokoro".into(), voice: "af_heart".into(), speed: 1.0 };
+        let f = std::env::temp_dir().join("cove-heard.wav");
+        for t in std::env::var("SAY").unwrap().split('|') {
+            let t0 = Instant::now();
+            assert!(synth(t, &f, &v));
+            println!("{t}\n   {:.1} s -> {}", t0.elapsed().as_secs_f32(), crate::asr::read_file(&f));
+        }
+    }
     use super::*;
+    #[test]
+    fn sentences_are_said_once_and_whole() {
+        let full = "Sure. Two things are due today. The first is lab 3.5 for os-course.";
+        let (mut at, mut said) = (0, vec![]);
+        for n in 1..=full.len() {
+            if let Some((t, to)) = ready(&full[..n], at, false) { said.push(t); at = to; }
+        }
+        said.extend(ready(full, at, true).map(|x| x.0));
+        assert_eq!(said, ["Sure. Two things are due today.", "The first is lab 3.5 for os-course."]);
+        assert_eq!(ready("Several projects show a session today, but one", 0, false).unwrap().0, "Several projects show a session today,");
+        assert_eq!(ready("Several projects show a session today, but one", 5, false), None);
+        assert_eq!(ready("Да. Два дела", 0, false), None);
+        assert_eq!(ready("Привет, мир. Два", 0, false).unwrap().0, "Привет, мир.");
+    }
     #[test]
     fn first_piece_is_short_and_nothing_is_lost() {
         let t = "Sure. The audio problem had two causes, both fixed now. First, your speakers are muted, so replies played into silence. Second, the hub lost track of Handy. That is all.";

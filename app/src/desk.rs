@@ -1,5 +1,5 @@
-//! The home "desk": notifications, weather, deadlines, daily to-dos, mail and calendar, quick capture.
-//! Every source is optional; a missing one hides its widget.
+//! What stands on today's desk: dated tasks and the daily list from the notes, mail and calendar, weather, screen time,
+//! notifications; and quick capture. Every source is optional; a missing one leaves its card out.
 use crate::settings::cache_dir;
 use chrono::{Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -153,13 +153,40 @@ fn wmo(code: i64) -> &'static str {
     }
 }
 
-/// First ISO date (YYYY-MM-DD) in a line.
-fn find_date(line: &str) -> Option<NaiveDate> {
+/// Every ISO date (YYYY-MM-DD) in a line, with where it starts.
+fn dates(line: &str) -> Vec<(usize, NaiveDate)> {
     let b = line.as_bytes();
-    (0..b.len().saturating_sub(9)).find_map(|i| {
+    (0..b.len().saturating_sub(9)).filter_map(|i| {
         let w = &b[i..i + 10];
         let ok = w.iter().enumerate().all(|(k, c)| if k == 4 || k == 7 { *c == b'-' } else { c.is_ascii_digit() });
-        if ok { NaiveDate::parse_from_str(std::str::from_utf8(w).ok()?, "%Y-%m-%d").ok() } else { None }
+        if ok { Some((i, NaiveDate::parse_from_str(std::str::from_utf8(w).ok()?, "%Y-%m-%d").ok()?)) } else { None }
+    }).collect()
+}
+
+/// When a task is due, and its text without that date. Notes are full of dates that say when something happened
+/// ("rejected 2026-12-22", "(owner, 2026-12-22)"), so only these count: one marked as due (📅, "due", "by", …), and one
+/// that opens a bracket, if it is still to come or right after a bold title: "**M1 Data frozen** (2026-12-27)".
+fn due(line: &str, today: NaiveDate) -> Option<(NaiveDate, String)> {
+    dates(line).into_iter().find_map(|(at, date)| {
+        let (head, tail) = (&line[..at], &line[at + 10..]);
+        let before = head.trim_end_matches([' ', ':', '(', '*']);
+        let word = before.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_lowercase();
+        let marked = before.ends_with(['📅', '⏳']) || matches!(word.as_str(), "due" | "by" | "until" | "deadline" | "before");
+        let opens = head.ends_with('(') && tail.starts_with([')', ';']);
+        if !marked && !(opens && (date > today || head.trim_end_matches(['(', ' ']).ends_with("**"))) { return None; }
+        let (mut head, mut tail) = (head, tail);
+        if marked {
+            let bracket = head[before.len()..].contains('(') || head[..before.len() - if word.is_empty() { 0 } else { word.len() }].ends_with('(');
+            head = before.trim_end_matches(['📅', '⏳']);
+            if !word.is_empty() { head = &head[..head.len() - word.len()]; }
+            if bracket { head = head.trim_end_matches(['(', ' ']); tail = tail.strip_prefix(')').unwrap_or(tail); }
+        } else {
+            head = &head[..head.len() - 1];
+            tail = tail.strip_prefix(')').unwrap_or(tail);
+        }
+        // what else the bracket held goes on in a bracket of its own
+        let text = if !marked && tail.starts_with(';') { format!("{}({}", head, tail[1..].trim_start()) } else { format!("{}{}", head.trim_end(), tail) };
+        Some((date, text))
     })
 }
 
@@ -180,7 +207,7 @@ pub struct Deadline {
     pub source: String, // folder name in the vault, e.g. the project slug
 }
 
-/// Open vault tasks that carry a date (`- [ ] … 📅 2026-11-10` or `due 2026-11-10`), from a week ago to 60 days ahead.
+/// Open vault tasks with a due date (see `due`), from a week ago to 60 days ahead.
 pub fn deadlines(vault: &str, today: NaiveDate) -> Vec<Deadline> {
     if vault.is_empty() {
         return vec![];
@@ -195,12 +222,11 @@ pub fn deadlines(vault: &str, today: NaiveDate) -> Vec<Deadline> {
         for line in s.lines() {
             let l = line.trim_start();
             let Some(rest) = l.strip_prefix("- [ ]") else { continue };
-            let Some(date) = find_date(rest) else { continue };
+            let Some((date, text)) = due(rest, today) else { continue };
             if date < today - Duration::days(7) || date > today + Duration::days(60) {
                 continue;
             }
-            let text = rest.replace(&date.format("%Y-%m-%d").to_string(), "").replace(['📅', '⏳', '🛫'], "").replace("due:", "").replace("(due )", "");
-            let text = crate::info::clean_md(text.trim().trim_end_matches(['(', ')', ' ', '-']));
+            let text = crate::info::clean_md(text.trim().trim_end_matches(['(', ' ', '-']));
             let source = f.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             out.push(Deadline { date, text, source });
         }
@@ -209,13 +235,13 @@ pub fn deadlines(vault: &str, today: NaiveDate) -> Vec<Deadline> {
     out
 }
 
-/// Open checkboxes in today's daily note and today's hub inbox note (where `todo:` lands).
-pub fn daily_todos(vault: &str, today: NaiveDate) -> Vec<String> {
+/// Open checkboxes in today's daily note and today's hub inbox note (where `todo:` lands): (file, line after the box).
+pub fn daily_todos(vault: &str, today: NaiveDate) -> Vec<(PathBuf, String)> {
     let d = today.format("%Y-%m-%d");
     [Path::new(vault).join("01-Daily").join(format!("{d}.md")), Path::new(vault).join("00-Inbox").join(format!("{d} hub.md"))]
-        .iter()
-        .filter_map(|f| fs::read_to_string(f).ok())
-        .flat_map(|s| s.lines().filter_map(|l| l.trim_start().strip_prefix("- [ ]").map(|t| crate::info::clean_md(t.trim()))).filter(|t| !t.is_empty()).collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|f| Some((fs::read_to_string(&f).ok()?, f)))
+        .flat_map(|(s, f)| s.lines().filter_map(|l| l.trim_start().strip_prefix("- [ ] ")).filter(|t| !t.trim().is_empty()).map(|t| (f.clone(), t.to_string())).collect::<Vec<_>>())
         .collect()
 }
 
@@ -307,11 +333,6 @@ pub fn fetch_brief() -> Result<Brief, String> {
 mod tests {
     use super::*;
     #[test]
-    fn dates_found_in_task_lines() {
-        assert_eq!(find_date(" Submit thesis 📅 2026-11-10"), NaiveDate::from_ymd_opt(2026, 11, 10));
-        assert_eq!(find_date("no date 2026-1-1"), None);
-    }
-    #[test]
     fn weather_kinds_follow_day_and_night() {
         assert_eq!(kind(0, true), "sun");
         assert_eq!(kind(0, false), "moon");
@@ -321,5 +342,21 @@ mod tests {
     fn weather_codes_have_words() {
         assert_eq!(wmo(63), "Rain");
         assert_eq!(wmo(0), "Clear");
+    }
+    #[test]
+    fn only_due_dates_make_a_deadline() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let d = |l: &str| due(l, today).map(|(d, t)| (d.format("%m-%d").to_string(), t.trim().to_string()));
+        let is = |l: &str, day: &str, text: &str| assert_eq!(d(l), Some((day.into(), text.into())), "{l}");
+        is(" Submit thesis 📅 2026-12-20", "12-20", "Submit thesis");
+        is(" Submit form (due 2026-12-22) and wait", "12-22", "Submit form and wait");
+        is(" Send it by 2026-12-30", "12-30", "Send it");
+        is(" **M1 Data frozen** (2026-12-27): report (2026-12-03: done)", "12-27", "**M1 Data frozen**: report (2026-12-03: done)");
+        is(" **M0 Alignment** (2026-12-20): questions", "12-20", "**M0 Alignment**: questions");
+        is(" **Chapter 1** in the quiet weeks (2027-01-17; exams)", "01-17", "**Chapter 1** in the quiet weeks (exams)");
+        // when something happened is not when it is due
+        for l in [" Later, not now (owner, 2026-12-22): zakat", " Verdict; hamster rejected 2026-12-22. Next", " Film made 2026-12-23 (`a.mp4`)", " Paper 2 (ID 262, submitted 2026-12-20): wait", " User check of the redesign (2026-12-23)", " no date 2026-1-1", " Напиши отчёт"] {
+            assert_eq!(d(l), None, "{l}");
+        }
     }
 }

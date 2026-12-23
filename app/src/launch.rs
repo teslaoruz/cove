@@ -129,6 +129,7 @@ pub enum Mode<'a> {
 }
 
 /// Command line that starts `agent` in the given mode.
+#[cfg(test)]
 pub fn agent_cmd(agent: &str, mode: &Mode) -> String {
     agent_cmd_with(agent, mode, &[])
 }
@@ -182,7 +183,9 @@ fn spawn(mut c: Command) -> std::io::Result<()> {
         use std::os::unix::process::CommandExt;
         c.process_group(0); // the terminal outlives the hub
     }
-    c.spawn().map(|_| ())
+    let mut ch = c.spawn()?;
+    std::thread::spawn(move || ch.wait()); // reap it when it ends, or it stays as a zombie while Cove runs
+    Ok(())
 }
 
 /// Open a terminal in `dir`, running `cmd` (a shell command line) if given, keeping the window open on failure.
@@ -193,6 +196,63 @@ pub fn terminal(s: &Settings, dir: &str, cmd: Option<&str>) -> std::io::Result<(
 /// The title a terminal window gets when Cove starts something in `dir`: the project's name.
 pub fn window_title(dir: &str) -> String {
     Path::new(dir).file_name().map(|n| n.to_string_lossy().replace('_', " ")).unwrap_or_else(|| "Cove".into())
+}
+
+/// Options for a plain title bar that looks like the top of the terminal: its colours, its font, no buttons.
+fn foot_bar([bg, fg, alpha]: &[String; 3]) -> Vec<String> {
+    let a = (alpha.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+    ["preferred=client".into(), "size=26".into(), "border-width=0".into(), "button-width=0".into(), format!("color={a:02x}{bg}"), format!("button-color=ff{fg}")]
+        .iter()
+        .flat_map(|o: &String| ["-o".into(), format!("csd.{o}")])
+        .collect()
+}
+
+/// Background, foreground and alpha of a new foot window, from the user's foot config.
+/// shortcut: read once per window, so an open window keeps its bar colour when the theme changes
+fn foot_colors(file: &Path) -> [String; 3] {
+    let palette = || ["242424".into(), "ffffff".into(), "1".into()]; // foot's own defaults
+    let mut out = FootTheme { light: false, colors: [palette(), palette()] };
+    read_foot(file, &mut out, 0);
+    let [dark, light] = out.colors;
+    if out.light { light } else { dark }
+}
+
+struct FootTheme {
+    light: bool, // new windows start in the light colours
+    colors: [[String; 3]; 2], // dark, light
+}
+
+fn read_foot(file: &Path, out: &mut FootTheme, depth: u8) {
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let mut section = "main";
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else { continue };
+        let colors = match section {
+            "main" => {
+                if k == "initial-color-theme" {
+                    out.light = v == "light";
+                } else if k == "include" && depth < 8 {
+                    let p = v.strip_prefix("~/").and_then(|r| Some(dirs::home_dir()?.join(r))).unwrap_or_else(|| v.into());
+                    read_foot(&p, out, depth + 1);
+                }
+                continue;
+            }
+            "colors" | "colors-dark" => &mut out.colors[0],
+            "colors-light" => &mut out.colors[1],
+            _ => continue,
+        };
+        let hex = v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit());
+        match k {
+            "background" if hex => colors[0] = v.into(),
+            "foreground" if hex => colors[1] = v.into(),
+            "alpha" => colors[2] = v.into(),
+            _ => {}
+        }
+    }
 }
 
 /// `terminal` with extra environment for the program it runs.
@@ -236,7 +296,14 @@ pub fn terminal_env(s: &Settings, dir: &str, cmd: Option<&str>, env: &[(&str, St
     let bin = TERMINALS.iter().find(|t| t.0 == key).map(|t| t.2).unwrap_or(key);
     let mut c = Command::new(bin);
     let run: &[&str] = match key {
-        "foot" => { c.args(["-D", dir]); &[] }
+        "foot" => {
+            c.args(["-D", dir]);
+            // niri draws no title bars, so foot draws its own
+            if s.window_titles && std::env::var_os("NIRI_SOCKET").is_some() {
+                c.args(foot_bar(&foot_colors(&dirs::config_dir().unwrap_or_default().join("foot/foot.ini"))));
+            }
+            &[]
+        }
         "kitty" => { c.args(["--directory", dir]); &[] }
         "alacritty" => { c.args(["--working-directory", dir]); &["-e"] }
         "wezterm" => { c.args(["start", "--cwd", dir]); &["--"] }
@@ -266,7 +333,13 @@ fn applescript_quote(s: &str) -> String {
 
 pub fn agent(s: &Settings, dir: &str, mode: Mode) -> std::io::Result<()> {
     let (extra, env) = local_model(&s.agent, &s.local_model).unwrap_or_default();
-    terminal_env(s, dir, Some(&agent_cmd_with(&s.agent, &mode, &extra)), &env)
+    terminal_env(s, dir, Some(&agent_cmd_in(&s.agent, &mode, &extra)), &env)
+}
+
+/// The agent's command line, run through `cove --term` where that exists, so Cove can send it tasks later.
+pub fn agent_cmd_in(agent: &str, mode: &Mode, extra: &[String]) -> String {
+    let cmd = agent_cmd_with(agent, mode, extra);
+    crate::term::wrapper().map_or(cmd.clone(), |w| format!("{} --term {cmd}", sh_quote(&w)))
 }
 
 /// Open a path or URL with the system handler.
@@ -336,6 +409,20 @@ mod tests {
     #[cfg(unix)]
     fn quoting_survives_single_quotes() {
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
+    }
+    #[test]
+    fn title_bar_takes_the_terminal_colours() {
+        let d = std::env::temp_dir().join(format!("cove-foot-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let ini = d.join("foot.ini");
+        std::fs::write(&ini, format!("[main]\ninclude={}\n[colors-dark]\nalpha=0.78\n", d.join("theme").display())).unwrap();
+        let colors = "[colors-dark]\nbackground=000000\nforeground=f2f2f3\n[colors-light]\nbackground=e1e5ea\n";
+        std::fs::write(d.join("theme"), format!("[main]\ninitial-color-theme=dark\n{colors}")).unwrap();
+        assert_eq!(foot_colors(&ini), ["000000", "f2f2f3", "0.78"]);
+        assert!(foot_bar(&foot_colors(&ini)).contains(&"csd.color=c7000000".to_string()));
+        std::fs::write(d.join("theme"), format!("[main]\ninitial-color-theme=light\n{colors}")).unwrap();
+        assert_eq!(foot_colors(&ini), ["e1e5ea", "ffffff", "1"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]
     fn agent_modes() {

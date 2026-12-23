@@ -19,7 +19,7 @@ It opens any project, new session or old one, in a single click.
 
 <br>
 
-<img src="assets/screenshot.png" alt="Cove home screen with projects, recent sessions and system widgets" width="900">
+<img src="assets/screenshot.png" alt="Cove's Today page: a ball of particles, cards with what is due, to do and not pushed, and the box to ask in" width="900">
 
 </div>
 
@@ -109,8 +109,8 @@ Run the one-line installer from [Install](#install).
 Open Cove, then open **Settings** (bottom left) and go to **Project folders**.
 
 - Add each folder that holds your projects, for example `C:\Users\you\source\repos` or `~/Projects`.
-- Give each folder a **collection** name such as *Work*, *Personal* or *University*. Collections become groups in the sidebar.
-- Each folder directly inside a project folder becomes a project card.
+- Give each folder a **collection** name such as *Work*, *Personal* or *University*. Collections become tabs on All projects.
+- Each folder directly inside a project folder becomes a project.
 
 On first start, Cove looks for common folders by itself: `~/Projects`, `~/code`, `~/dev`, `~/src`, `~/repos` and `~/source/repos`. If yours is among them, there is nothing to add.
 
@@ -124,16 +124,16 @@ Under **Settings → Apps**, choose:
 | **Terminal** | Where sessions open. Windows uses Windows Terminal if you have it, and `cmd` if not. On Linux, Cove finds foot, kitty, Alacritty, WezTerm, Ghostty, Konsole, GNOME Terminal, Ptyxis and xterm. |
 | **Code editor** | VS Code, VSCodium, Cursor, Zed, Sublime Text, Neovim or IntelliJ IDEA. |
 | **Browser / File manager** | Leave them on *System default*, or pick one. |
-| **Updates** | On by default. See [Updates](#updates). |
-| **Inbox** | Off by default. Turn it on to see unread mail and upcoming events on the home screen. |
+| **Updates** | Under **General**, on by default. See [Updates](#updates). |
+| **Unread mail and events** | Under **General**, off by default. Turn it on to see unread mail and upcoming events on Today. |
 
 ### 5. Open a project
 
 Click a project and choose:
 
-- **Open** to start a new session in that folder.
-- **Continue** to pick up the last session.
-- **Sessions** to resume any earlier one.
+- **Continue** to pick up the last session, or **Start** when there is none.
+- **New session** to start afresh in that folder.
+- A line under **Sessions** to resume an earlier one.
 
 You can also type a project's name in the box and press Enter.
 
@@ -161,12 +161,12 @@ Cove needs only one thing besides itself: a coding agent. Everything else is an 
 | **GitHub CLI** | Your GitHub contributions in Activity, plus the GitHub button | ✓ | ✓ | [GitHub](#git-and-github) |
 | **Code editor** | The *VS Code* button opens projects in your editor | ✓ | ✓ | [Editor](#code-editor) |
 | **Handy** | Dictation: speak, and the words appear in Cove's box | ✓ | ✓ | [Voice input](#voice-input-handy) |
-| **A voice** | Cove reads its chat replies aloud | ✓ (Kokoro, Piper or espeak-ng) | ✓ built in | [Spoken replies](#spoken-replies) |
-| **Talk mode models** | A hands-free conversation: words show as you speak, and every pause sends | ✓ | ✓ (new) | [Talk mode](#talk-mode-live-speech-to-text) |
+| **A voice** | Cove speaks in a call, and can read a reply aloud | ✓ (Kokoro, Piper or espeak-ng) | ✓ built in | [Spoken replies](#spoken-replies) |
+| **Speech models** | Hold **Talk** and your words appear as you speak; **Call** Cove and talk back and forth | ✓ | ✓ (new) | [Talk and Call](#talk-and-call) |
 | **Keyboard shortcut** | One key that brings Cove up and starts listening | ✓ | ✓ set up by the installer | [Shortcuts](#keyboard-shortcuts) |
 | **More agents** | Gemini CLI, Copilot CLI, Cursor CLI, Qwen Code, Aider, Goose | ✓ | ✓ | [Agents](#coding-agents) |
 | **Ollama** | Run your agent on a local model, offline and free | ✓ | ✓ | [Local models](#local-models-ollama) |
-| **Gmail and Calendar connectors** | Unread mail and upcoming events on the home screen | ✓ | ✓ | [Inbox](#inbox) |
+| **Gmail and Calendar connectors** | Unread mail and upcoming events on Today | ✓ | ✓ | [Inbox](#inbox) |
 | **Obsidian vault** | Each project's description and open to-dos | ✓ | ✓ | [Notes](#project-notes-obsidian) |
 | **A tiling compositor** | Jump straight to the terminal of a running agent | niri, Hyprland, sway | — | [Window jump](#jump-to-an-agents-window) |
 
@@ -229,13 +229,13 @@ The VS Code installers for Windows and Linux add `code` to your `PATH` by defaul
    - **Linux:** the `.AppImage`, `.deb` or `.rpm`
 2. Open Handy once and pick a speech model in its settings. Handy downloads the model itself.
 3. **Linux on Wayland only:** Handy needs a typing helper. Install `wtype`, or install `ydotool` and keep its service running (`systemctl --user enable --now ydotool`).
-4. In Cove, click the **microphone** next to the box, or use the [keyboard shortcut](#keyboard-shortcuts). Speak, then click again to stop.
+4. In Cove, hold **Talk** next to the box and speak, or use the [keyboard shortcut](#keyboard-shortcuts). Handy types your words into the box when you let go. Press <kbd>Enter</kbd> to send them.
 
-To send dictated text without pressing Enter, switch on **Settings → Voice and chat → Dictation**.
+A call needs the [speech models](#talk-and-call) instead of Handy.
 
 ### Spoken replies
 
-Cove can read its chat replies aloud. Turn this on with **Settings → Voice and chat → Talk back**, and choose a voice there. Every reply also has a **Read aloud** button above it.
+Cove speaks only in a [call](#talk-and-call), or when you press **Read aloud** on a reply. Choose the voice under **Settings → Voice and chat**.
 
 - **Windows:** this works out of the box with the built-in Windows voice.
 - **Linux:** Cove uses the best voice it finds, in this order.
@@ -253,16 +253,18 @@ mkdir -p ~/.local/share/kokoro && cd ~/.local/share/kokoro
 curl -fL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2 | tar xj
 ```
 
-Then go to **Settings → Voice and chat** and click **Test voice**. Cove loads the voice only when it is about to speak, and lets it go after five quiet minutes. While it gets ready, three dots move on the microphone button.
+Then go to **Settings → Voice and chat** and click **Test voice**. Cove loads the voice only when it is about to speak, and lets it go after five quiet minutes. It speaks English.
 
 Playback uses `pw-play`, `paplay` or `aplay`, and every desktop has at least one of them.
 
-### Talk mode (live speech to text)
+### Talk and Call
 
-Talk mode is a spoken conversation, and it needs no extra app:
-- Your words appear in the box while you speak.
-- Each pause sends what you said.
-- Cove reads the reply aloud, then keeps listening until you stop it.
+Two ways to use your voice, without an extra app:
+
+- **Talk writes.** Hold **Talk**, speak, and let go. Your words appear in the box while you speak. Nothing is sent until you press <kbd>Enter</kbd> or **Send**, and Cove does not speak. A short press keeps listening until you press again.
+- **Call talks.** Press **Call**, or click the ball of particles. The screen shows only the ball: you speak, Cove answers aloud, and so on until you end it. Pause for a moment when you are done speaking. Click the ball or press <kbd>Space</kbd> to interrupt, <kbd>M</kbd> to mute, <kbd>Esc</kbd> to end. Afterwards the conversation is under **Side chats**.
+
+A call uses your agent like a chat does. With Claude Code, one session stays open during the call, so answers start within a few seconds; other agents take longer. Cove does not listen while it speaks, or it would hear itself.
 
 It runs inside Cove with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), the Parakeet speech model and the Silero voice detector. Nothing is recorded or uploaded, and the microphone is open only while you talk.
 
@@ -284,11 +286,11 @@ It runs inside Cove with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), t
    curl.exe -fLO https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
    ```
 
-2. Restart Cove. The microphone now starts talk mode instead of Handy.
+2. Restart Cove. **Talk** now uses these models instead of Handy.
 
-Cove loads the speech model in the background when it starts, so it is ready when you are. If you don't talk for a few minutes, Cove lets it go to free about 1 GB of memory, and loads it again the next time you press the microphone. While it loads, the box glows softly and three dots move on the microphone button. When it turns red, speak.
+Cove loads the speech model in the background when it starts, so it is ready when you are. If you don't talk for a few minutes, Cove lets it go to free about 1 GB of memory, and loads it again the next time you press **Talk**. You can speak while it loads: the words appear a little later.
 
-To check talk mode from a terminal, run `cove --talk-test` and say something: it prints what it hears for 20 seconds. `cove --mic-test` shows only the microphone level.
+To check the speech models from a terminal, run `cove --talk-test` and say something: it prints what it hears for 20 seconds. `cove --mic-test` shows only the microphone level.
 
 ### Keyboard shortcuts
 
@@ -298,17 +300,18 @@ Inside Cove:
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Find any project, past session, chat or command, and run it |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> or <kbd>/</kbd> | Search or ask |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>4</kbd> | Home, Chat, Activity, Projects |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>3</kbd> | Today, All projects, Activity |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>, or <kbd>Ctrl</kbd>+wheel | Zoom in, out, back to 100 % |
-| <kbd>Enter</kbd> | Send, or open the selected project |
-| <kbd>↑</kbd> / <kbd>↓</kbd> | Pick a suggestion |
+| <kbd>Enter</kbd> | Send, or run the selected line |
+| <kbd>↑</kbd> / <kbd>↓</kbd> | Move in <kbd>Ctrl</kbd>+<kbd>K</kbd> and in menus |
+| <kbd>Space</kbd> / <kbd>M</kbd> / <kbd>Esc</kbd> in a call | Interrupt, mute, end |
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | Show or hide the sidebar (drag its edge to resize it) |
 | <kbd>Esc</kbd> | Clear, close, go back |
 
 **A global shortcut (Linux).** Bind any key to `cove --listen`:
 - If Cove isn't in front, the key brings it up.
-- If Cove is in front, the key starts listening. Press it again to stop.
+- If Cove is in front, hold the key and speak, or press it once to start and once to stop. Your words go into the box.
 
 Use the full path, because some desktops don't search `~/.local/bin`. Replace `you` with your user name.
 
@@ -340,11 +343,11 @@ To use a single key such as the **Copilot key**, install [PowerToys](https://lea
 
 ### Inbox
 
-The Inbox shows unread Gmail and the next week of Google Calendar events on the home screen. It works through Claude Code, so it needs:
+The Inbox shows unread Gmail and the next week of Google Calendar events on Today. It works through Claude Code, so it needs:
 
 1. Claude Code, signed in.
 2. The **Gmail** and **Google Calendar** connectors, enabled at [claude.ai → Settings → Connectors](https://claude.ai/settings/connectors).
-3. **Settings → Apps → Inbox** switched on in Cove.
+3. **Settings → General → Show unread mail and events on Today** switched on in Cove.
 
 Cove asks Claude Code at most once every 3 hours, using the small Haiku model and read-only tools. This counts toward your Claude plan's usage.
 
@@ -354,6 +357,7 @@ If you keep one note per project in an [Obsidian](https://obsidian.md) vault, Co
 
 1. Point **Settings → Notes vault** at the vault folder.
 2. Give each project note a `path:` line in its frontmatter, with the project's folder, for example `path: "/home/you/Projects/myapp"`.
+3. To give a to-do a due date, write `📅 2026-11-10`, `due 2026-11-10` or `by 2026-11-10` in it, or put the date in brackets right after a bold title: `**First draft** (2026-11-10)`. Other dates in a to-do are left alone.
 
 Without a vault, Cove uses the first lines of the project's `README.md`.
 
@@ -363,24 +367,29 @@ On the **niri**, **Hyprland** and **sway** compositors, clicking a running agent
 
 ## Features
 
-- **Every project in one place.** Each card shows the session count, when you last worked on the project, and its git state. Pin favourites and hide what you don't need.
+- **Every project in one place.** One line per project: when you last worked on it, what it is doing now, what is next, and its git state. Pin favourites to the sidebar and hide what you don't need.
 - **One-click sessions.** Open a new session, continue the last one, or resume any past session from its first message.
-- **Your agent, your data.** Switch between Claude Code, Codex, opencode, Gemini CLI, Copilot CLI, Cursor CLI, Qwen Code, Aider and Goose at the bottom of the sidebar. Each has its own colour, and local models through Ollama work too. Session counts, recent sessions, Activity, running agents and Chat all follow the agent you pick.
+- **Your agent, your data.** Switch between Claude Code, Codex, opencode, Gemini CLI, Copilot CLI, Cursor CLI, Qwen Code, Aider and Goose at the bottom of the sidebar. Local models through Ollama work too. Session counts, recent sessions, Activity, running agents and Chat all follow the agent you pick.
 - **Live agents.** See which agents are running right now, in which project, and whether they are working or waiting for you.
-- **Told when it's your turn.** A desktop notification says when an agent has finished a long piece of work or is waiting for an answer. Click it to jump to that agent's window. Switch it off in **Settings → Alerts**.
+- **Told when it's your turn.** A desktop notification says when an agent has finished a long piece of work or is waiting for an answer. Click it to jump to that agent's window. Switch it off in **Settings → General**.
 - **Find anything with <kbd>Ctrl</kbd>+<kbd>K</kbd>.** One box for projects, actions such as *Continue* or *Terminal*, commands, chats, and every past session by what you typed in it. Anything else goes to the assistant.
-- **Project health.** Each project page shows its git branch, changes not committed or pushed, the last commit, dev servers and Docker containers running from it, open pull requests and CI on GitHub (with the [GitHub CLI](#git-and-github)), and its size on disk. Tiles mark unpushed work and running servers, and Home lists unpushed work in one place.
-- **To-dos you can tick.** Tick a to-do on the project page, or add one, and Cove writes it to the project's roadmap note.
-- **What should I do next?** Ask on Home, in Chat or with <kbd>Ctrl</kbd>+<kbd>K</kbd>. The answer weighs your recent sessions, git state, to-dos, running agents and deadlines.
-- **Named windows.** Each agent's terminal window is titled with its project, so you can tell them apart in the taskbar and window switcher. Switch it off in **Settings → Windows**.
+- **Project health.** Each project page shows its git branch, changes not committed or pushed, the last commit, dev servers and Docker containers running from it, open pull requests and CI on GitHub (with the [GitHub CLI](#git-and-github)), and its size on disk. The project list marks unpushed work and running servers, and Today lists unpushed work in one place.
+- **To-dos you can tick.** Tick a to-do on Today or on the project page, or add one, and Cove writes it to the project's roadmap note.
+- **What should I do next?** Ask on Today or with <kbd>Ctrl</kbd>+<kbd>K</kbd>. The answer weighs your recent sessions, git state, to-dos, running agents and deadlines.
+- **Named windows.** Each agent's terminal window is titled with its project, so you can tell them apart in the taskbar and window switcher. On niri with foot, the name is written along the top of the window, in the terminal's own colours. Switch it off in **Settings → General**.
+- **Today.** One page a day for everything (<kbd>Ctrl</kbd>+<kbd>1</kbd>). At the top is the desk: a ball of particles that follows the pointer and your voice, your last sessions, and cards for open agents, what is due, to-dos, unpushed work, mail, notifications, the computer, and with the Noctalia shell also weather and screen time. A card with nothing in it is not shown. Below, like a notebook: what you asked, and a line for every agent that works. An agent's line stays open ("19:12 –") until it is done, then says what is left to commit or push. Earlier days stay readable. Cove fills the page from facts it already has, so that uses no quota.
+- **Talk or call.** Hold **Talk** to dictate into the box, or **Call** Cove and talk back and forth with nothing on the screen but the ball. Both run speech on your own computer. See [Talk and Call](#talk-and-call).
+- **Open now.** Projects with an open agent terminal are listed in the sidebar like tabs. On a project's page, the box at the bottom is about that project: ask where it stands, or say what to do.
+- **Ask, and it starts.** Ask "what's due today, and what can we do?" and the answer comes with suggestions you can click: each one opens that project's terminal with your agent on the task. "Add a footer to my website" goes straight to that project, and into its terminal if Cove already opened one (Linux and macOS). Cove never types over a question the agent is asking or text you haven't sent, and a chat that has read web pages always waits for your click.
+- **Reopen your windows.** After a restart, Today offers the agent terminals you had open. Or say "open my last windows" or "reopen the window I closed". Cove remembers only agent terminals that were open while it was running.
 - **Needs setup.** When a project's `REINSTALL.md` lists what was removed from it, its page says so, and **Set it up** has the agent restore it.
 - **Ask in plain words.** Type requests such as *"continue nebula-api"*, *"run quill"* or *"new project called atlas"*. Cove opens the right place, with your request already typed.
-- **Code and Chat.** The box on Home is for your projects: open or continue one, ask how one is going, or start a new one. **Chat** (<kbd>Ctrl</kbd>+<kbd>2</kbd>) is for longer conversations that aren't about a project, like a chatbot. Replies appear as they are written, with the agent, model and time above each one.
-- **Chat with any agent.** Pick the chat agent in Settings or with the button above the chat. When an agent hits its limit, hand the conversation to another one and carry on. **Open in terminal** continues a chat as a full agent session, and **Make it a project** turns it into a project.
+- **Side chats.** **New side chat** in the ⋯ menu starts a conversation apart from today's page, like a chatbot. Replies appear as they are written.
+- **Chat with any agent.** Pick the agent that answers in Settings or in the ⋯ menu. When an agent hits its limit, hand the conversation to another one and carry on. **Open in terminal** continues a chat as a full agent session, and **Make it a project** turns it into a project.
 - **Activity.** A heatmap, a punch card and charts of your prompts and tokens over time, plus your busiest projects.
 - **Quick jumps.** Open any project in your editor, terminal, file manager or on GitHub, or copy its path.
 - **Native and light.** One binary written in Rust, with no runtime to install. It opens in under a second and stays quiet in the background.
-- **Fits your desktop.** It follows the system light or dark theme and accent colour, zooms like a browser, and works from the keyboard (see [Keyboard shortcuts](#keyboard-shortcuts)).
+- **Fits your desktop.** It follows the system light or dark theme, zooms like a browser, and works from the keyboard (see [Keyboard shortcuts](#keyboard-shortcuts)).
 
 ## Updates
 
@@ -475,9 +484,9 @@ Not yet. The code has macOS paths in place, but there is no tested build. Contri
 ## Known limits
 
 - **Jump to an agent's window** works on niri, Hyprland and sway. Elsewhere, Cove shows running agents but can't bring their window to the front.
-- **Talk mode on Windows is new and untested.** Spoken replies on Windows use the built-in Windows voice, not Kokoro.
+- **Talk and Call on Windows are new and untested.** Spoken replies on Windows use the built-in Windows voice, not Kokoro.
 - **Linux touchpad pinch** doesn't zoom (the window toolkit doesn't report it); use <kbd>Ctrl</kbd>+wheel or <kbd>Ctrl</kbd>+<kbd>=</kbd>.
-- **Glass** (see-through window) uses Mica on Windows. On Linux, it needs a compositor that blurs, such as KDE Plasma, Hyprland or niri.
+- **See-through** window uses Mica on Windows. On Linux, it needs a compositor that blurs, such as KDE Plasma, Hyprland or niri.
 - **Chat extras are for Claude Code.** Renaming a chat and turning a chat into a project work with Claude Code. With opencode you can also delete chats. Chat needs Claude Code, Codex or opencode.
 - **Not yet tried on a real machine:**
   - The flags for Gemini CLI, Copilot CLI, Cursor CLI, Qwen Code, Aider and Goose come from their docs.
@@ -522,4 +531,4 @@ Issues and pull requests are welcome. Every push builds and tests on Linux and W
 
 ## License
 
-[MIT](LICENSE) © 2026 teslaoruz
+[MIT](LICENSE) © 2026 teslaoruz. The Golos Text font in `assets/fonts` is under the [SIL Open Font License](assets/fonts/OFL.txt).

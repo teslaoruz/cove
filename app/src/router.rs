@@ -1,12 +1,11 @@
-//! Turns a plain request ("progress on geoai", "run lexika", "new project called x") into an action.
+//! Requests plain enough to carry out at once ("open lexika", "new project called x"). The rest goes to the assistant.
 use crate::scan::Project;
-use serde_json::Value;
-use std::process::Stdio;
 
 #[derive(Debug, PartialEq)]
-pub enum Route {
-    New { name: String },
-    Project { idx: usize, run: bool, status: bool },
+pub enum Order {
+    Open,
+    Run,
+    Continue,
 }
 
 fn alnum(s: &str) -> String {
@@ -60,61 +59,44 @@ const KINDS: &[&str] = &["project", "app", "website", "tool", "bot", "game"];
 
 fn is_new(t: &str) -> bool {
     let w: Vec<&str> = t.split_whitespace().collect();
+    // "new app" anywhere, or an order that makes one: "build me a website", but not "make the app faster"
     w.windows(2).any(|p| p[0] == "new" && KINDS.contains(&p[1]))
-        || w.iter().enumerate().any(|(i, x)| ["start", "create", "make", "build"].contains(x) && w[i + 1..].iter().take(4).any(|y| KINDS.contains(y)))
+        || w.iter().take(4).position(|x| ["start", "create", "make", "build"].contains(x)).is_some_and(|i| {
+            let r = &w[i + 1..w.len().min(i + 6)];
+            r.iter().position(|y| ["a", "an"].contains(y)).is_some_and(|a| r[a..].iter().any(|y| KINDS.contains(y)))
+        })
 }
 
-pub fn route(text: &str, projects: &[Project]) -> Option<Route> {
+/// "start a new project called x": the name, "" when none was given. Naming a project that exists is not that,
+/// unless the sentence says "new".
+pub fn new_project(text: &str, projects: &[Project]) -> Option<String> {
     let t = text.to_lowercase();
-    if is_new(&t) {
-        let w: Vec<&str> = text.split_whitespace().collect();
-        let name = w.iter().position(|x| ["called", "named"].contains(&x.to_lowercase().as_str())).and_then(|i| w.get(i + 1)).map(|s| s.to_string()).unwrap_or_default();
-        return Some(Route::New { name });
+    if !is_new(&t) || (!t.contains("new ") && find_project(text, projects).is_some()) {
+        return None;
     }
-    let idx = find_project(text, projects)?;
-    let has = |ws: &[&str]| t.split(|c: char| !c.is_alphanumeric()).any(|x| ws.contains(&x));
-    let run = has(&["run", "launch", "start", "serve"]);
-    let status = has(&["progress", "status", "roadmap", "todo", "left", "next"]) || t.contains("where were we");
-    Some(Route::Project { idx, run, status })
+    let w: Vec<&str> = text.split_whitespace().collect();
+    Some(w.iter().position(|x| ["called", "named"].contains(&x.to_lowercase().as_str())).and_then(|i| w.get(i + 1)).map(|s| s.to_string()).unwrap_or_default())
 }
 
-/// "what should I do next?", "what now", "what to work on": a question about all projects, not one.
-pub fn asks_next(text: &str) -> bool {
-    let t: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    ["what should i do next", "what should i work on", "what do i do next", "what to do next", "what to work on", "what next", "what now", "plan my day"].iter().any(|p| t == *p || t.starts_with(&format!("{p} ")))
-}
-
-/// "continue / resume / keep working on X": continue the last session instead of starting one.
-pub fn wants_continue(text: &str) -> bool {
+/// A short order that needs no assistant ("open lexika", "run the geoai app"): (project, what to do).
+pub fn order(text: &str, projects: &[Project]) -> Option<(usize, Order)> {
     let t = text.to_lowercase();
-    ["continue", "resume", "keep working", "pick up", "back to", "carry on"].iter().any(|w| t.contains(w))
-}
-
-/// An explicit request to go to a project, as opposed to merely naming one in conversation.
-pub fn explicit_open(text: &str) -> bool {
-    let t = text.to_lowercase();
-    wants_continue(&t) || t.split(|c: char| !c.is_alphanumeric()).any(|w| ["open", "start", "run", "launch", "switch", "work"].contains(&w))
-}
-
-/// Ask a small model to route what plain matching could not. Output is untrusted: the caller validates it.
-pub fn llm_route(text: &str, projects: &[(String, String)]) -> Option<Value> {
-    let cat: String = projects.iter().map(|(root, desc)| format!("- {} | {} | {}\n", std::path::Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), root, desc.chars().take(90).collect::<String>())).collect();
-    let prompt = format!(
-        "You route a voice/chat request to a project. Projects:\n{cat}\nUser said: {text:?}\nReply with ONLY a JSON object: \
-{{\"action\":\"open\"|\"new\"|\"answer\",\"project\":\"<exact root path or null>\",\"name\":\"<new project name or empty>\",\"prompt\":\"<what to tell the coding agent>\",\"reply\":\"<short answer, only for action answer>\"}}"
-    );
-    let dir = crate::settings::cache_dir().join("router"); // keep the call's session out of every project
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut child = crate::platform::bg(crate::launch::which("claude")?)
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN") // subscription login only: never bill an API key
-        .args(["-p", "--model", "haiku", "--no-session-persistence", "--tools="])
-        .current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    use std::io::Write;
-    child.stdin.take()?.write_all(prompt.as_bytes()).ok()?;
-    let out = String::from_utf8_lossy(&child.wait_with_output().ok()?.stdout).into_owned();
-    serde_json::from_str(&out[out.find('{')?..=out.rfind('}')?]).ok()
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
+    if w.len() > 5 {
+        return None;
+    }
+    let o = match *w.first()? {
+        "open" | "switch" | "show" => Order::Open,
+        "go" if w.get(1) == Some(&"to") => Order::Open,
+        "run" | "launch" | "start" | "serve" => Order::Run,
+        "continue" | "resume" => Order::Continue,
+        _ => return None,
+    };
+    let i = find_project(text, projects)?;
+    // words left over beyond the project's name say what else is wanted: that is for the assistant
+    let known = alnum(&std::path::Path::new(&projects[i].root).file_name().unwrap_or_default().to_string_lossy());
+    let extra = w[1..].iter().filter(|x| !["the", "my", "to", "project", "app", "please", "session", "terminal", "on", "with", "working"].contains(x) && !known.contains(&alnum(x)) && ratio(&alnum(x), &known) < 0.7).count();
+    (extra == 0).then_some((i, o))
 }
 
 #[cfg(test)]
@@ -124,18 +106,23 @@ mod tests {
         Project { root: root.into(), name: String::new(), collection: String::new(), dirs: vec![], recs: vec![], sessions: 0, last: 0.0 }
     }
     #[test]
-    fn routes() {
-        let ps = vec![p("/data/Projects/geoai"), p("/data/Projects/lexika")];
-        assert_eq!(route("progress on goai", &ps), Some(Route::Project { idx: 0, run: false, status: true }));
-        assert_eq!(route("run lexika", &ps), Some(Route::Project { idx: 1, run: true, status: false }));
-        assert_eq!(route("start a new project called birdwatch", &ps), Some(Route::New { name: "birdwatch".into() }));
-        assert_eq!(route("what is the weather", &ps), None);
-        assert!(matches!(route("lets continue working on geoai", &ps), Some(Route::Project { idx: 0, .. })));
-        assert!(wants_continue("lets continue working on geoai"));
-        assert!(asks_next("What should I do next?"));
-        assert!(asks_next("what now"));
-        assert!(!asks_next("what is next for geoai's paper and its figures nowadays") || asks_next("what next"));
-        assert!(!explicit_open("how does this compare to lexika?"));
-        assert!(explicit_open("open lexika"));
+    fn orders() {
+        let ps = vec![p("/data/Projects/geoai"), p("/data/Projects/trading-bot")];
+        assert_eq!(order("run goai", &ps), Some((0, Order::Run)));
+        assert_eq!(order("start the trading bot", &ps), Some((1, Order::Run)));
+        assert_eq!(order("Open geoai.", &ps), Some((0, Order::Open)));
+        assert_eq!(order("continue working on geoai", &ps), Some((0, Order::Continue)));
+        for t in ["open geoai in the editor", "progress on geoai", "how does this compare to geoai?", "start fixing the login in geoai", "open the door"] {
+            assert_eq!(order(t, &ps), None, "{t}");
+        }
+    }
+    #[test]
+    fn new_projects() {
+        let ps = vec![p("/data/Projects/geoai"), p("/data/Projects/trading-bot")];
+        assert_eq!(new_project("start a new project called birdwatch", &ps).as_deref(), Some("birdwatch"));
+        assert_eq!(new_project("build me a small website", &ps).as_deref(), Some(""));
+        for t in ["start the trading bot", "make the app faster", "what can I do to build a better tool"] {
+            assert_eq!(new_project(t, &ps), None, "{t}");
+        }
     }
 }

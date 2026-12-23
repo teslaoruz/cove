@@ -83,12 +83,20 @@ pub fn send(title: &str, body: &str, click: impl FnOnce() + Send + 'static) {
             let _ = crate::platform::bg("osascript").args(["-e", &format!("display notification \"{}\" with title \"{}\"", q(&body), q(&title))]).status();
         } else {
             // -A waits for the notification to close and prints the action picked
-            let o = crate::platform::bg("notify-send")
+            let ch = crate::platform::bg("notify-send")
                 .args(["-a", "Cove", "-i", "cove", "-A", "open=Show", "--", &title, &body])
                 .stdin(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .output();
-            if o.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "open") {
+                .spawn();
+            let Ok(mut ch) = ch else { return };
+            // it runs until the notification is clicked or closed, which some desktops never report: ten minutes at most
+            for _ in 0..1200 {
+                if !matches!(ch.try_wait(), Ok(None)) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let _ = ch.kill();
+            if ch.wait_with_output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "open") {
                 click();
             }
         }

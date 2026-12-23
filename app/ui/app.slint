@@ -1,161 +1,222 @@
-import { ScrollView, ComboBox, LineEdit, Palette, Switch } from "std-widgets.slint";
+import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ProjectItem, AgentItem, Icon, Panel, Squircle, Orbit, Btn, Tile, TileGrid, SectionHead, ListRow } from "parts.slint";
-import { Month, Heat, Bar, ChartCard, Heatmap, Columns, HBars } from "charts.slint";
-import { DeskRow, Hour, WeatherView, Stat, Orb, Widget, Bubble, Block, WeatherCard, StatList } from "hero.slint";
-export { DeskRow, Hour, WeatherView, Stat }
-export { Month, Heat, Bar }
-export { Theme }
+import { Tile, TileView, TalkBtn, RoundBtn, ProjectItem, Line, Block, Entry, Icon, Btn, Tick, Input, Switch, Choice, MarginText, LineRow, Entries, EntryView } from "parts.slint";
+import { Month, Heat, Bar, Heatmap, Columns, HBars } from "charts.slint";
+import { Card, Chip, Hour, WeatherView, Stat, Pointer, Orb, Cards, ChipView, Gauge, WeatherCard } from "desk.slint";
 
+export { Theme, Pointer }
+
+export struct NavRow { idx: int, tile: Tile, name: string, note: string, tone: string }
 export struct Fact { title: string, value: string, sub: string, warn: bool }
-export struct Group { title: string, items: [ProjectItem] }
-export struct Coll { name: string, count: int, hue: int }
-export struct SessionItem { id: string, title: string, sub: string }
-// a Ctrl+K row: kind is Project | Action | Command | Session | Chat; a project or session shows its squircle
-export struct PalRow { kind: string, title: string, sub: string, icon: string, item: ProjectItem, has-item: bool }
-export struct Msg { text: string, user: bool, blocks: [Block], meta: string }
+export struct SessionItem { id: string, title: string, when: string }
 export struct ScanItem { path: string, collection: string }
 export struct ChatItem { id: string, title: string, when: string }
-export struct RecentChip { item: ProjectItem, id: string, title: string, when: string }
+export struct PalRow { kind: string, title: string, sub: string }
 
 component NavItem inherits Rectangle {
     in property <string> text;
     in property <string> icon;
-    in property <int> hue: -1;          // collection dot
-    in property <color> tint;           // icon colour, when tinted
-    in property <bool> tinted;
-    in property <ProjectItem> project;  // mini tile, when has-project
-    in property <bool> has-project;
-    in property <int> count: -1;
-    in property <int> badge: 0;         // live agents, shown as a green pill
-    in property <bool> active;
-    in property <bool> compact;
-    in property <string> trailing;      // icon path at the far right (e.g. a chevron)
-    in property <bool> has-menu;        // a ⋯ button on hover, and right-click, call menu()
+    in property <Tile> tile;
+    in property <string> note;
+    in property <string> tone;
+    in property <string> hint;      // for the screen reader, when it says more than the words
+    in property <bool> on;
+    in property <bool> has-menu;
     callback clicked;
-    callback menu();
-    height: 32px;
-    border-radius: 8px;
-    background: active ? Theme.panel-hi : ta.has-hover ? Theme.panel : transparent;
-    animate background { duration: 90ms; }
+    callback menu(length, length);
+    height: 33px;
+    border-radius: 5px;
+    background: on ? Theme.btn : ta.has-hover || mta.has-hover ? Theme.btn.with-alpha(0.5) : transparent;
+    border-width: fs.has-focus ? 2px : 0;
+    border-color: Theme.me;
     accessible-role: button;
-    accessible-label: text;
+    accessible-label: hint != "" ? hint : note != "" ? text + ", " + note : text;
     accessible-action-default => { root.clicked(); }
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
             reject
         }
     }
     ta := TouchArea {
-        clicked => { root.clicked(); }
-        pointer-event(e) => { if has-menu && e.button == PointerEventButton.right && e.kind == PointerEventKind.up { root.menu(); } }
         mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => { if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && has-menu { root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
     }
-    if active: Rectangle { x: 9px; y: 0.5px; width: parent.width - 18px; height: 1px; background: Theme.top; }
-    if fs.has-focus: Rectangle { border-width: 2px; border-color: Theme.accent; border-radius: 9px; }
     HorizontalLayout {
-        padding-left: compact ? (parent.width - 18px) / 2 : 9px;
-        padding-right: 9px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 10px;
-        Rectangle {
-            width: 18px;
-            if hue < 0 && !has-project: Icon { d: root.icon; size: 16px; weight: 1.6px; color: root.tinted ? root.tint : root.active ? Theme.accent-text : Theme.soft; }
-            if hue >= 0: Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Theme.hue-bottom(root.hue); }
-            if has-project: Squircle { hue: root.project.hue; initials: root.project.initials; icon: root.project.icon; has-icon: root.project.has-icon; size: 18px; }
-        }
-        if !compact: Text {
-            text: root.text;
-            color: root.active ? Theme.ink : Theme.soft;
-            font-size: Theme.t-body;
-            font-weight: root.active ? 600 : 500;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
-        }
-        if !compact && badge > 0: Rectangle {
-            y: (parent.height - 18px) / 2;
-            height: 18px;
-            width: bt.preferred-width + 12px;
-            border-radius: 9px;
-            background: Theme.live.with-alpha(0.18);
-            bt := Text { text: root.badge + " live"; color: Theme.live; font-size: 11px; font-weight: 650; }
-        }
-        if !compact && count >= 0 && badge == 0: Text { text: root.count; color: Theme.faint; font-size: Theme.t-small; vertical-alignment: center; }
-        if !compact && trailing != "": Icon { y: (parent.height - self.height) / 2; d: root.trailing; size: 14px; color: Theme.faint; }
-        if !compact && has-menu: Rectangle {
-            opacity: ta.has-hover || mta.has-hover ? 1 : 0; // drawn always, so hovering it keeps it
-            y: (parent.height - 22px) / 2;
-            width: 22px;
-            height: 22px;
-            border-radius: 6px;
-            background: mta.has-hover ? Theme.panel-hi : transparent;
-            accessible-role: button;
-            accessible-label: "More for " + root.text;
-            accessible-action-default => { root.menu(); }
-            mta := TouchArea { mouse-cursor: pointer; clicked => { root.menu(); } }
-            Icon { d: Icons.more; size: 16px; weight: 2.2px; color: Theme.soft; }
-        }
+        if icon != "": Icon { y: (parent.height - self.height) / 2; d: root.icon; size: 17px; color: on ? Theme.work : Theme.soft; }
+        if tile.initials != "": TileView { y: (parent.height - self.height) / 2; t: root.tile; size: 20px; }
+        Text { text: root.text; color: on ? Theme.ink : Theme.nav; font-weight: on ? 500 : 400; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        // the menu button takes the place of the note while the pointer is here
+        if note != "": Text { opacity: has-menu && (ta.has-hover || mta.has-hover) ? 0 : 1; text: note; color: tone == "need" ? Theme.need : tone == "work" ? Theme.work : Theme.soft; font-size: Theme.t-small; vertical-alignment: center; }
+    }
+    mta := TouchArea {
+        visible: has-menu;
+        x: parent.width - 28px;
+        width: 28px;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: "More for " + root.text;
+        accessible-action-default => { root.menu(self.absolute-position.x, self.absolute-position.y + 28px); }
+        clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + 28px); }
+        if ta.has-hover || mta.has-hover: Icon { d: Icons.more; weight: 2.4px; color: mta.has-hover ? Theme.ink : Theme.soft; }
     }
 }
 
 component SideHead inherits Text {
-    color: Theme.faint;
-    font-size: 11px;
-    font-weight: 650;
-    height: 30px;
-    vertical-alignment: bottom;
-    x: 9px;
-}
-
-component Meter inherits VerticalLayout {
-    vertical-stretch: 0;
-    in property <string> label;
-    in property <float> value;    // 0..1
-    in property <string> note;
-    spacing: 5px;
-    HorizontalLayout {
-        Text { text: root.label; color: Theme.soft; font-size: Theme.t-small; horizontal-stretch: 1; }
-        Text { text: Math.round(root.value * 100) + "%"; color: root.value >= 0.8 ? Theme.warm : Theme.ink; font-size: Theme.t-small; font-weight: 650; }
-    }
-    Rectangle {
-        height: 4px;
-        border-radius: 2px;
-        background: Theme.hair;
-        Rectangle {
-            x: 0;
-            width: parent.width * Math.clamp(root.value, 0, 1);
-            border-radius: 2px;
-            background: root.value >= 0.8 ? Theme.warm : Theme.accent;
-        }
-    }
-    if note != "": Text { text: root.note; color: Theme.faint; font-size: 11px; }
-}
-
-component FactCell inherits Rectangle {
-    in property <Fact> f;
-    in property <bool> last;
-    VerticalLayout {
-        padding: 10px;
-        padding-left: 14px;
-        spacing: 1px;
-        Text { text: root.f.title; color: Theme.faint; font-size: Theme.t-small; overflow: elide; }
-        Text { text: root.f.value; color: root.f.warn ? Theme.warm : Theme.ink; font-size: Theme.t-lead; font-weight: 650; overflow: elide; }
-        if root.f.sub != "": Text { text: root.f.sub; color: Theme.faint; font-size: Theme.t-small; overflow: elide; }
-    }
-    if !last: Rectangle { x: parent.width - 1px; y: 10px; width: 1px; height: parent.height - 20px; background: Theme.hair; }
-}
-
-component Field inherits Text {
+    x: 12px;
+    height: 44px;
     color: Theme.soft;
     font-size: Theme.t-small;
-    font-weight: 600;
+    font-weight: 500;
+    vertical-alignment: bottom;
 }
 
-// a settings row's label: one fixed width, so the controls of every section line up
-component Label inherits Field {
-    width: 120px;
-    vertical-alignment: center;
+// A project on the list: when it was last used stands in the margin.
+component ProjRow inherits Rectangle {
+    in property <ProjectItem> p;
+    in property <length> mw;
+    in property <length> cw;
+    in property <bool> narrow;
+    callback open;
+    callback start;
+    callback menu(length, length);
+    property <bool> hot: ta.has-hover || go.hovered || dots.hovered;
+    height: 40px;
+    accessible-role: button;
+    accessible-label: p.name + (p.state != "" ? ", " + state.text : "") + (p.next != "" ? ", next: " + p.next : "");
+    accessible-action-default => { root.open(); }
+    MarginText { x: 0; width: mw - (narrow ? 12px : 20px); height: parent.height; text: p.when; vertical-alignment: center; }
+    Rectangle {
+        x: mw + (narrow ? 6px : 14px);
+        width: cw + 12px;
+        height: parent.height;
+        border-radius: 5px;
+        background: hot ? Theme.btn.with-alpha(0.6) : transparent;
+        border-width: fs.has-focus ? 2px : 0;
+        border-color: Theme.me;
+        fs := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Return || e.text == " " { root.open(); return accept; }
+                reject
+            }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+            pointer-event(e) => { if e.kind == PointerEventKind.up && e.button == PointerEventButton.right { root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        }
+        HorizontalLayout {
+            padding-left: narrow ? 8px : 12px;
+            padding-right: 6px;
+            spacing: 12px;
+            TileView { y: (parent.height - self.height) / 2; t: p.tile; size: 26px; }
+            Text { width: narrow ? Math.min(self.preferred-width, cw * 0.45) : 190px; text: p.name; color: Theme.ink; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            state := Text { visible: p.state != ""; width: p.state != "" ? self.preferred-width : 0px; text: p.state == "waiting" ? "Needs you" : p.state == "working" ? "Working" : "Your turn"; color: p.state == "waiting" ? Theme.need : p.state == "working" ? Theme.work : Theme.soft; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; min-width: 0px; text: narrow ? "" : p.next; color: Theme.soft; vertical-alignment: center; overflow: elide; }
+            if !narrow && p.note != "": Text { text: p.note; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; }
+            // their room is kept, so nothing moves when they show
+            HorizontalLayout {
+                opacity: hot ? 1 : 0;
+                spacing: 2px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                go := Btn { width: 88px; text: p.state != "" ? "Go to it" : p.used ? "Continue" : "Start"; tip: "Continue " + p.name; clicked => { root.start(); } }
+                dots := Btn { icon: Icons.more; quiet: true; tip: "More for " + p.name; clicked => { root.menu(self.ax, self.ay + 34px); } }
+            }
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 30px;
+    width: t.preferred-width + 20px;
+    border-radius: 5px;
+    background: on ? Theme.btn : ta.has-hover ? Theme.btn.with-alpha(0.5) : transparent;
+    border-width: fs.has-focus ? 2px : 0;
+    border-color: Theme.me;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: on;
+    accessible-action-default => { root.clicked(); }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    t := Text { text: root.text; color: on ? Theme.ink : Theme.nav; font-size: 14px; font-weight: on ? 500 : 400; }
+}
+
+component Setting inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> narrow;
+    spacing: 16px;
+    padding-bottom: 8px;
+    VerticalLayout { alignment: start; Text { width: narrow ? 104px : 130px; height: 34px; text: label; color: Theme.nav; vertical-alignment: center; overflow: elide; } }
+    @children
+}
+
+component Note inherits Text {
+    color: Theme.soft;
+    font-size: Theme.t-small;
+    wrap: word-wrap;
+}
+
+component H1 inherits Text {
+    color: Theme.ink;
+    font-size: Theme.t-title;
+    font-weight: 600;
+    overflow: elide;
+}
+
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> w: 460px;
+    callback close;
+    callback enter;
+    in property <bool> grab: true;   // no field inside takes the keyboard
+    background: Theme.scrim;
+    accessible-role: groupbox;
+    accessible-label: title;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        width: Math.min(w, parent.width - 40px);
+        height: col.preferred-height;
+        background: Theme.solid;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+        FocusScope {
+            init => { if grab { self.focus(); } }
+            capture-key-pressed(e) => {
+                if e.text == Key.Escape { root.close(); return accept; }
+                reject
+            }
+            key-pressed(e) => {
+                if e.text == Key.Return { root.enter(); return accept; }
+                if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+                accept
+            }
+            col := VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text { text: title; color: Theme.ink; font-size: Theme.t-lead; font-weight: 600; wrap: word-wrap; }
+                @children
+            }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -165,156 +226,132 @@ export component AppWindow inherits Window {
     preferred-height: 820px;
     min-width: 480px;
     min-height: 420px;
-    background: Theme.win;
-    default-font-size: 13px;
+    background: Theme.page;
+    default-font-family: "Golos Text";
+    default-font-size: 15px;
 
-    // ---- data from Rust
-    in property <[Fact]> facts;
-    // desk
-    in property <image> orb-frame;
-    in property <string> greeting: "Hello";
-    in property <string> desk-sub;
-    in property <string> desk-date;
+    // ---- the page and the conversation on it
+    in-out property <string> page: "today";     // today | chat (a side chat or an earlier day) | list | project | activity | settings
+    in property <string> heading;               // the date, or the chat's name
+    in property <string> before;                // the day before, "" when there is none
+    in property <bool> elsewhere;               // not today's page: offer the way back
+    in property <[Entry]> entries;
+    in property <string> clock;                 // the time now, beside the input
+    in property <[string]> page-menu;
+    in property <string> toast;                 // a line from Cove on a page without a conversation
+    in property <bool> loaded;
+    in-out property <string> query;
+    callback entry-act(int);
+    callback entry-line(int);
+    callback entry-other(int);
+    callback entry-tick(int);
+    callback page-menu-pick(int);
+    callback page-back();                       // the day before
+    callback go(string);
+    callback submit(string);
+    callback query-changed(string);
+    callback copy-text(string);
+    callback open-link(string);
+    callback read-aloud(string);
+    // today's desk
+    in property <bool> desk-ready;
+    in property <[Card]> cards-a;
+    in property <[Card]> cards-b;
+    in property <[Chip]> chips;
     in property <WeatherView> wx;
-    in property <[Stat]> sys-stats;
+    in property <[Stat]> stats;
     in property <string> screen-total;
-    in property <[DeskRow]> screen-apps;
-    in property <string> today-line;
-    in property <[DeskRow]> upcoming;
-    in property <string> upcoming-note: "Nothing dated in the next weeks.";
-    in property <[DeskRow]> todos;
-    in property <[DeskRow]> mail;
-    in property <string> mail-note: "Loading…";
-    in property <bool> mail-busy;
-    in property <[DeskRow]> notifs;
-    in property <[DeskRow]> suggest;
-    in-out property <int> sel: -1;   // suggestion picked with the arrow keys; Enter opens it only then
-    in property <[RecentChip]> recent-chips;
+    in property <[Stat]> screen-apps;
+    callback resume-chip(int, string);
+    property <length> desk-h;                   // where the day's lines begin
+    property <bool> orb-seen: page == "today" && -sv.content-y < 260px;
+    out property <bool> orb-shown: orb-seen || (listening && talks);
+    // a call
+    in-out property <bool> in-call;
+    in property <bool> call-muted;
+    in-out property <string> call-note;         // only when something is not as it should be
+    callback call();
+    callback hang-up();
+    callback call-mute();
+    callback call-break();                      // stop talking, I want to
+    // voice
+    in-out property <bool> listening;
+    in-out property <bool> writing;             // let go, the last words are on their way
+    callback mic-down();
+    callback mic-up();
+    in property <bool> listen-ready: true;      // false while live speech to text is still loading
+    in property <bool> voice-wait;              // a reply is about to be spoken
+    in property <bool> speaking;
+    in property <float> level;                  // how loud, 0..1
+    callback mic();
+    callback hush();
+    // ---- sidebar
+    in property <[NavRow]> open-work;
+    in property <[NavRow]> recent;
     in property <[ChatItem]> chats;
-    in property <[Msg]> chat-msgs;   // the whole conversation, for the chat page
+    in property <int> chats-more;
+    in property <bool> chats-all;
     in property <string> chat-id;
-    in property <bool> chat-active;
-    in-out property <string> mode: "code";   // code: open projects and agents; chat: talk with the assistant
-    in-out property <bool> new-from-chat;   // the new-project dialog moves the hub chat into the folder
-    in-out property <length> home-y <=> hsv.content-y;
-    // the page before the chat page: while the chat slides in or out, the desk's scroll still places the bar and orb
-    property <string> from-page: "home";
-    // set from scroll changes, not bound: the desk's height depends on it (bar width -> wrapped query -> input-slot),
-    // and a binding loops through content-height while a flick animates content-y ("Recursion detected")
-    out property <float> dock-raw: 0;
-    function update-dock() {
-        dock-raw = page == "home" || (page == "chat" && from-page == "home") ? Math.clamp(-hsv.content-y / 260px, 0, 1) : 1;
-    }
-    property <float> dock: dock-raw * dock-raw * (3 - 2 * dock-raw);
-    // chat page: the bar sits at the bottom, the conversation scrolls above it, a smaller orb on top
-    property <bool> chatting: page == "chat";
-    // 0 = the bar/orb/mic where the page puts them, 1 = chat layout; animated, so switching Code/Chat glides
-    property <float> ct: chatting ? 1 : 0;
-    animate ct { duration: 460ms; easing: cubic-bezier(0.65, 0, 0.35, 1); }
-    property <length> chat-w: Math.min(820px, stage.width - 48px);   // bar + mic
-    property <length> chat-x: (stage.width - chat-w) / 2;
-    property <length> chat-bar-y: stage.height - 54px - 22px;
-    public function scroll-chat-end() {
-        csv.content-y = Math.min(0px, csv.visible-height - csv.content-height);
-    }
-    // the frozen title in the top strip
-    property <string> here: page == "home" ? (sec == "activity" ? "Activity" : sec == "list" ? "Projects" : "Home") : page == "project" ? proj.name : page == "settings" ? "Settings" : page == "list" ? list-title : "";
-    // set from scroll changes, not bound: the sidebar's look depends on it, which would loop through layout
-    property <string> sec: "home";
-    function update-sec() {
-        sec = page != "home" ? "" : -hsv.content-y + 160px < act-sec.y ? "home" : -hsv.content-y + 160px < proj-sec.y ? "activity" : "list";
-    }
-    changed page => { update-sec(); if page != "chat" { from-page = page; } mode = page == "chat" ? "chat" : "code"; update-dock(); }
-    // activity page
+    in property <int> cur: -1;                  // the project on its page
+    in property <int> project-count;
+    in property <string> agent-label;
+    in property <bool> has-usage;
+    in property <string> usage-five;
+    in property <string> usage-week;
+    in property <string> usage-tip;
+    in property <bool> usage-high;
+    in property <bool> side-collapsed;
+    in-out property <length> side-w: 236px;
+    callback side-width(length);
+    callback toggle-side();
+    callback toggle-chats();
+    callback open-chat(string);
+    callback new-chat();
+    callback open-slot(int);
+    // ---- all projects
+    in property <[ProjectItem]> projects;
+    in property <[string]> tabs;
+    in-out property <int> tab;
+    in-out property <string> filter;
+    callback list-changed();
+    callback show-project(int);
+    callback start-project(int);                // go to its terminal, or continue it
+    callback new-session(int);
+    callback tool(string, int);                 // editor | terminal | files | github | notes | copy | pin | hide | window, project
+    callback new-project();
+    // ---- project
+    in property <ProjectItem> proj;
+    in property <string> proj-desc;
+    in property <[string]> proj-actions;
+    in property <[Fact]> proj-health;
+    in property <[Entry]> proj-runs;            // what agents did in it today
+    in property <[Line]> proj-links;            // servers and pull requests
+    in property <bool> proj-restore;
+    in property <bool> proj-github;
+    in property <bool> proj-notes;
+    in property <[string]> proj-todos;
+    in property <int> proj-todo-more;
+    in property <int> proj-done;
+    in property <bool> proj-can-add;
+    in property <[SessionItem]> proj-sessions;
+    in property <bool> proj-loading;
+    callback run-action(int);
+    callback restore-project();
+    callback open-url(int);
+    callback tick-todo(int);
+    callback add-todo(string);
+    callback resume(string);
+    // ---- activity
     in property <bool> act-loaded;
     in property <[Fact]> act-facts;
     in property <Heat> claude-heat;
-    in property <string> claude-sub;
     in property <Heat> gh-heat;
-    in property <string> gh-title: "GitHub";
-    in property <string> gh-sub;
-    in property <string> gh-note: "Loading…";   // shown instead of the grid until it has data
+    in property <string> gh-note: "Loading";    // instead of the grid until it has data
     in property <Heat> punch;
     in property <[Bar]> month-bars;
-    in property <[Bar]> hour-bars;
     in property <[Bar]> top-bars;
-    in property <[ProjectItem]> recent;
-    in property <[Group]> groups;
-    in property <[AgentItem]> agents;
-    in property <[Coll]> colls;
-    in property <int> project-count;
-    in property <bool> has-cont;
-    in property <bool> loaded;
-    in property <[ProjectItem]> pinned-items;
-    in property <bool> has-usage;
-    in property <string> usage-model;
-    in property <float> usage-five;
-    in property <string> usage-five-note;
-    in property <float> usage-week;
-    in property <string> usage-week-note;
-    in property <ProjectItem> cont;
-    in property <string> cont-quote;
-    in property <string> cont-when;
-    in property <[Msg]> msgs;
-    in-out property <bool> reply-open;
-    in property <string> agent-label;
-    // all-projects / search page
-    in property <string> list-title;
-    in property <[Group]> list-groups;
-    in property <bool> searching;
-    // project page
-    in property <ProjectItem> proj;
-    in property <string> proj-coll;
-    in property <string> proj-facts;
-    in property <string> proj-git;
-    in property <string> proj-desc;
-    in property <[string]> proj-actions;
-    in property <[string]> proj-todos;
-    in property <string> proj-todo-head;
-    in property <[SessionItem]> proj-sessions;
-    in property <bool> proj-github;
-    in property <bool> proj-notes;
-    in property <bool> proj-loading;
-    in property <int> proj-todo-more;        // open to-dos beyond those listed
-    in property <bool> proj-can-add;         // it has a roadmap note to add to-dos to
-    in property <[Fact]> proj-health;        // git, last commit, running, GitHub, size
-    in property <[SessionItem]> proj-servers; // id = the local URL
-    in property <[SessionItem]> proj-prs;     // id = the pull request's URL
-    in property <bool> proj-restore;         // REINSTALL.md: its environment was removed
-    in property <[DeskRow]> unsaved;         // projects with work not committed or not pushed
-    in property <bool> titles-on;
-    in property <bool> notify-on;
-    // Ctrl+K
-    in-out property <bool> pal-open;
-    in-out property <string> pal-query;
-    in property <[PalRow]> pal-rows;
-    in-out property <int> pal-sel;
-    callback pal-changed(string);
-    callback pal-run(int);
-    callback what-next();
-    callback open-url(string);               // a GitHub or localhost link Cove found
-    callback tick-todo(int);
-    callback add-todo(string);
-    callback restore-project();
-    // settings page
+    // ---- settings
     in property <[string]> agent-names;
-    in property <[color]> agent-colors;  // one per name: each agent has its own colour
-    in property <color> agent-tint;
-    in property <string> local-model;
-    callback set-local-model(string);
-    callback zoom(int);
-    in property <string> chat-agent-label;
-    in property <color> chat-agent-tint;
-    in property <[string]> chat-agent-names;
-    in property <[color]> chat-agent-colors;
-    callback chat-in-terminal();
-    callback chat-switch(int);
-    in property <int> chat-agent-index;
-    in property <string> os-keys;
-    callback check-updates();
-    callback open-config();
-    callback report-issue();                  // +1 in, -1 out, 0 back to 100 %
-    in property <string> zoom-label: "100%";
     in property <int> agent-index;
     in property <[string]> term-names;
     in property <int> term-index;
@@ -324,12 +361,16 @@ export component AppWindow inherits Window {
     in property <int> browser-index;
     in property <[string]> files-names;
     in property <int> files-index;
+    in property <string> local-model;
+    in property <bool> auto-update;
+    in property <bool> mail-on;
+    in property <bool> titles-on;
+    in property <bool> notify-on;
+    in property <string> update-note;
+    in property <string> zoom-label: "100%";
     in property <int> theme-index;
     in property <int> glass-index;
-    in property <string> vault;
-    in property <[ScanItem]> scan-dirs;
     in property <string> platform-note;
-    in property <[string]> hidden;
     in property <[string]> engine-names;
     in property <int> engine-index;
     in property <[string]> voice-names;
@@ -337,1469 +378,879 @@ export component AppWindow inherits Window {
     in property <bool> voice-enabled;
     in property <[string]> speed-names;
     in property <int> speed-index;
-    in property <bool> talkback;
-    in property <bool> auto-send;
-    in property <bool> auto-update;
-    in property <bool> mail-on;
-    in property <string> update-note;
+    in property <[string]> chat-agent-names;
+    in property <int> chat-agent-index;
     in property <string> chat-folder;
     in property <string> voice-note;
-    // overlays
+    in property <[ScanItem]> scan-dirs;
+    in property <[string]> hidden;
+    in property <string> vault;
+    in property <string> os-keys;
+    callback set-choice(string, int);
+    callback set-flag(string, bool);
+    callback set-local-model(string);
+    callback set-chat-dir(string);
+    callback set-vault(string);
+    callback add-scan(string, string) -> bool;  // false: not a folder
+    callback remove-scan(int);
+    callback unhide(int);
+    callback chat-switch(int);
+    callback test-voice();
+    callback zoom(int);                         // +1 in, -1 out, 0 back to 100 %
+    callback check-updates();
+    callback open-config();
+    callback report-issue();
+    // ---- dialogs
     in-out property <bool> new-open;
+    in-out property <bool> new-from-chat;       // the chat moves into the new folder
     in-out property <string> new-name;
     in-out property <string> new-location;
     in-out property <string> new-prompt;
     in property <string> new-error;
+    callback create-project(string, string, string);
     in-out property <bool> notice-open;
     in property <string> notice-title;
     in property <string> notice-text;
     in property <string> notice-action;
-
-    in-out property <string> page: "home";      // home | list | project | settings
-    in-out property <string> nav: "home";       // highlighted sidebar item
-    in-out property <string> query;
-    in-out property <bool> listening;
-    in property <bool> ears-loading;   // the speech model is loading
-    in property <bool> voice-wait;     // a reply is about to be spoken
-    property <bool> getting-ready: listening && !listen-ready;
-    property <float> pulse: (1 + Math.sin(animation-tick() / 1ms * 0.006 * 1rad)) / 2; // 0..1, about one beat a second
-    property <bool> waiting: getting-ready || (voice-wait && !listening); // something is loading: show the wait dots
-    out property <bool> orb-hover: orb-el.hover || desk-ta.has-hover;
-    out property <bool> orb-down: orb-el.down;
-    out property <float> orb-mx: orb-el.hover ? orb-el.mx : (desk-ta.absolute-position.x + desk-ta.mouse-x - orb-el.absolute-position.x) / orb-el.width;
-    out property <float> orb-my: orb-el.hover ? orb-el.my : (desk-ta.absolute-position.y + desk-ta.mouse-y - orb-el.absolute-position.y) / orb-el.height;
-
-    // ---- to Rust
-    callback open(int);                    // new session
-    callback continue-project(int);
-    callback show-project(int);
-    callback resume(string);               // session id of the project on the project page
-    callback continue-last();
-    callback jump(int);                    // live agent index
-    callback go(string, string);           // page, arg (collection)
-    callback query-changed(string);
-    callback submit(string);
-    callback open-slot(int);
-    callback tool(string, int);            // editor | terminal | files | github | notes | copy | pin | hide, project idx
-    callback run-action(int);
-    callback pick-agent(int);
-    callback set-choice(string, int);
-    callback set-vault(string);
-    callback add-scan(string, string);
-    callback remove-scan(int);
-    callback create-project(string, string, string);
     callback notice-go();
-    callback mic();
+    in-out property <string> chat-dialog;       // "" | rename | delete
+    in-out property <string> cm-id;
+    in-out property <string> cm-title;
+    property <string> cm-name;
+    callback delete-chat(string);
+    callback rename-chat(string, string);
+    in-out property <bool> pal-open;
+    in-out property <string> pal-query;
+    in property <[PalRow]> pal-rows;
+    in-out property <int> pal-sel;
+    callback pal-changed(string);
+    callback pal-run(int);
     pure callback printable(string) -> bool;
-    callback unhide(int);
     callback quit();
-    callback toggle-side();
-    callback desk-open(DeskRow);
-    callback refresh-mail();
-    callback summon();                     // the orb: go to the desk, focus the prompt, start listening
-    callback make-project();
-    callback clear-chat();
-    callback scroll-to(length);
-    callback resume-in(int, string);
-    callback open-chat(string);
-    callback new-chat();
-    callback copy-text(string);
-    callback read-aloud(string);
-    callback toggle-chats();
-    in property <bool> listen-ready: true; // false while live speech to text is still loading
-    in property <int> chats-more;  // chats left out of the sidebar
-    in property <bool> chats-all;  // every chat is listed
-    callback open-link(string);
-    callback chat-menu(string, string);  // rename | delete, chat id
-    callback rename-chat(string, string); // chat id, new name
-    callback set-flag(string, bool);     // talkback | auto-send | auto-update | mail
-    callback set-chat-dir(string);
-    callback test-voice();
-    callback mode-changed(string);       // project idx, session id            // Rust eases home-y to -target
 
-    public function scroll-section(s: string) {
-        root.scroll-to(Math.min(Math.max(0px, hsv.content-height - hsv.visible-height), s == "activity" ? act-sec.y : s == "list" ? proj-sec.y : 0px));
-    }
-    public function focus-input() {
-        search.focus();
-    }
-
-    // set from width changes, not bound: the sidebar width depends on it, which would loop through layout
+    // ---- layout. Set from width changes, not bound: the page depends on it, which would loop through layout
     property <bool> narrow;
+    property <bool> peek;                       // the sidebar over the page, where it has no room beside it
+    property <bool> docked: !narrow && !side-collapsed;
+    property <bool> shut: narrow || side-collapsed;
     changed width => { narrow = self.width < 900px; }
-    in property <bool> side-collapsed;
-    property <bool> side-compact: narrow || side-collapsed;
-    in-out property <length> side-w: 236px;  // dragged by the sidebar's edge
-    callback side-width(length);             // saves it when the drag ends
-    // chat menu and its dialogs
-    property <string> cm-id;
-    property <string> cm-title;
-    property <string> cm-name;               // the rename field
-    property <length> cm-y;
-    in-out property <string> chat-dialog;   // "" | rename | delete
-    property <ProjectItem> menu-item;
-    property <int> menu-idx: menu-item.idx;
-    property <bool> menu-has-sessions: menu-item.meta != "No sessions yet";
+    property <bool> tight: body.width < 660px;
+    property <length> mw: tight ? 108px : 148px;
+    property <length> cw: Math.max(200px, Math.min(820px, body.width - mw - (tight ? 14px + 16px : 26px + 84px)));
+    property <bool> talks: page == "today" || page == "chat" || page == "project";
+    changed page => { peek = false; sv.content-y = 0; if page == "list" { filter-focus(); } else if !dialog { focus-input(); } }
+    property <bool> dialog: in-call || new-open || pal-open || notice-open || chat-dialog != "";
+    changed dialog => { if !dialog { focus-input(); } } // a closed dialog takes the keyboard focus with it: give it back
+
+    out property <bool> at-end: -sv.content-y >= sv.content-height - sv.visible-height - 80px;
+    public function scroll-end() { sv.content-y = Math.min(0px, sv.visible-height - sv.content-height); }
+    public function scroll-top() { sv.content-y = 0; }
+    public function cursor-end() { search.set-selection-offsets(query.character-count * 4, query.character-count * 4); }
+    public function focus-input() { if talks { search.focus(); } else { keys.focus(); } }
+    property <int> want-filter;                 // counts up: the list's field takes the focus
+    function filter-focus() { want-filter += 1; }
+    function open-palette() { pal-query = ""; pal-sel = 0; root.pal-changed(""); pal-open = true; }
+
+    // one menu for everything: `menu-kind` says what it is about
+    property <string> menu-kind;
+    property <[string]> menu-items;
     property <length> menu-x;
     property <length> menu-y;
-
-    function show-menu(it: ProjectItem, x: length, y: length) {
-        menu-item = it;
+    property <ProjectItem> menu-proj;
+    function menu-at(kind: string, x: length, y: length) {
+        menu-kind = kind;
         menu-x = x;
         menu-y = y;
         menu.show();
+    }
+    function project-menu(p: ProjectItem, x: length, y: length) {
+        menu-proj = p;
+        menu-items = p.used ? ["New session", "Continue the last one", "Open its page", "Editor", "Terminal", "Files", "GitHub", "Copy path", p.pinned ? "Unpin" : "Pin to the sidebar", "Hide project"]
+            : ["New session", "Open its page", "Editor", "Terminal", "Files", "GitHub", "Copy path", p.pinned ? "Unpin" : "Pin to the sidebar", "Hide project"];
+        menu-at("project", x, y);
+    }
+    function chat-menu(c: ChatItem, x: length, y: length) {
+        cm-id = c.id;
+        cm-title = c.title;
+        menu-items = ["Rename", "Delete"];
+        menu-at("chat", x, y);
+    }
+    function menu-pick(k: int) {
+        if menu-kind == "agent" { root.set-choice("agent", k); return; }
+        if menu-kind == "page" { root.page-menu-pick(k); return; }
+        if menu-kind == "chat" { cm-name = cm-title; chat-dialog = k == 0 ? "rename" : "delete"; return; }
+        if k == 0 { root.new-session(menu-proj.idx); return; }
+        if menu-proj.used && k == 1 { root.start-project(menu-proj.idx); return; }
+        if (menu-proj.used ? k - 1 : k) == 1 { root.show-project(menu-proj.idx); return; }
+        root.tool(["", "", "editor", "terminal", "files", "github", "copy", "pin", "hide"][menu-proj.used ? k - 1 : k], menu-proj.idx);
     }
 
     property <bool> sys-dark: Theme.dark;
     changed sys-dark => { Palette.color-scheme = sys-dark ? ColorScheme.dark : ColorScheme.light; }
     init => { narrow = self.width < 900px; Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; focus-input(); }
 
-    // a still glow of the accent behind everything: depth without motion (drawn once, never animated)
-    Rectangle {
-        width: Math.max(root.width, root.height) * 1.3;
-        height: self.width;
-        x: root.width * 0.62 - self.width / 2;
-        y: -self.height * 0.62;
-        background: @radial-gradient(circle, Theme.accent.with-alpha(Theme.dark ? 0.26 : 0.15) 0%, Theme.accent.with-alpha(0) 68%);
-    }
-    Rectangle {
-        width: Math.max(root.width, root.height) * 1.1;
-        height: self.width;
-        x: -self.width * 0.5;
-        y: root.height - self.height * 0.42;
-        background: @radial-gradient(circle, #c77dff.with-alpha(Theme.dark ? 0.15 : 0.09) 0%, #c77dff.with-alpha(0) 66%);
-    }
     keys := FocusScope {
         capture-key-pressed(e) => {
+            if dialog { return reject; }
             if e.text == Key.Escape {
-                if new-open { new-open = false; return accept; }
-                if notice-open { notice-open = false; return accept; }
-                if query != "" { query = ""; root.query-changed(""); return accept; }
-                if reply-open { reply-open = false; return accept; }
-                if page != "home" { root.go("home", ""); return accept; }
+                if peek { peek = false; return accept; }
+                if listening { root.mic(); return accept; }
+                if query != "" { query = ""; return accept; }
+                if page == "list" && filter != "" { filter = ""; root.list-changed(); return accept; }
+                if page != "today" { root.go("today"); return accept; }
                 root.quit();
                 return accept;
             }
-            if e.modifiers.alt && !e.modifiers.control {
-                if e.text.character-count == 1 && e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= 8 { root.open-slot(e.text.to-float()); return accept; }
-            }
-            if search.has-focus && e.text == Key.Return && !e.modifiers.shift {
-                // Enter sends what was typed; a suggestion opens only when picked with the arrows (or clicked)
-                if sel >= 0 && sel < suggest.length && query != "" { root.show-project(suggest[sel].idx); sel = -1; query = ""; root.query-changed(""); return accept; }
-                root.submit(query);
-                return accept;
-            }
-            if search.has-focus && query != "" && suggest.length > 0 && page == "home" && mode != "chat" {
-                if e.text == Key.DownArrow { sel = Math.min(sel + 1, suggest.length - 1); return accept; }
-                if e.text == Key.UpArrow && sel >= 0 { sel -= 1; return accept; }
-            }
+            if e.modifiers.alt && !e.modifiers.control && e.text.character-count == 1 && e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= 8 { root.open-slot(e.text.to-float()); return accept; }
+            if search.has-focus && e.text == Key.Return && !e.modifiers.shift { root.submit(query); return accept; }
+            if !e.modifiers.control { return reject; }
             // zoom like a browser
-            if e.modifiers.control && (e.text == "=" || e.text == "+") { root.zoom(1); return accept; }
-            if e.modifiers.control && (e.text == "-" || e.text == "_") { root.zoom(-1); return accept; }
-            if e.modifiers.control && e.text == "0" { root.zoom(0); return accept; }
-            // pages by number, like browser tabs
-            if e.modifiers.control && e.text == "1" { root.go("home", ""); root.scroll-section("home"); return accept; }
-            if e.modifiers.control && e.text == "2" { root.mode-changed("chat"); return accept; }
-            if e.modifiers.control && e.text == "3" { root.go("home", ""); root.scroll-section("activity"); return accept; }
-            if e.modifiers.control && e.text == "4" { root.go("home", ""); root.scroll-section("list"); return accept; }
-            if e.modifiers.control && e.text == "," { root.go("settings", ""); return accept; }
-            if e.modifiers.control && e.text == "k" { pal-query = ""; pal-sel = 0; root.pal-changed(""); pal-open = true; return accept; }
-            if e.modifiers.control && e.text == "f" { if page == "home" { root.scroll-section("home"); } search.focus(); return accept; }
-            if e.modifiers.control && e.text == "b" { root.toggle-side(); return accept; }
-            if !search.has-focus && !new-open && e.text == "/" { focus-input(); return accept; }
+            if e.text == "=" || e.text == "+" { root.zoom(1); return accept; }
+            if e.text == "-" || e.text == "_" { root.zoom(-1); return accept; }
+            if e.text == "0" { root.zoom(0); return accept; }
+            if e.text == "1" { root.go("today"); return accept; }
+            if e.text == "2" { root.go("list"); return accept; }
+            if e.text == "3" { root.go("activity"); return accept; }
+            if e.text == "," { root.go("settings"); return accept; }
+            if e.text == "k" { open-palette(); return accept; }
+            if e.text == "f" { if talks { focus-input(); } else { root.go("list"); filter-focus(); } return accept; }
+            if e.text == "b" { if narrow { peek = !peek; } else { root.toggle-side(); } return accept; }
             reject
         }
         key-pressed(e) => {
-            // typing anywhere starts a search
-            if !search.has-focus && !new-open && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && root.printable(e.text) {
-                query += e.text;
-                focus-input();
-                search.set-selection-offsets(query.character-count * 4, query.character-count * 4);
-                root.query-changed(query);
+            // only keys no text field took arrive here: typing anywhere goes to the page's own field
+            if dialog || e.modifiers.control || e.modifiers.alt || e.modifiers.meta || !root.printable(e.text) { return reject; }
+            if page == "list" {
+                if e.text != "/" { filter += e.text; root.list-changed(); }
+                filter-focus();
                 return accept;
             }
-            reject
+            if !talks { root.go("today"); }
+            if e.text != "/" { query += e.text; }
+            search.focus();
+            search.set-selection-offsets(query.character-count * 4, query.character-count * 4);
+            accept
         }
 
-        HorizontalLayout {
-            // ---- sidebar
-            Rectangle {
-                width: side-compact ? 64px : side-w;
-                cache-rendering-hint: true; // static between changes: kept as a layer so orb frames do not redraw it
-                animate width { duration: edge-ta.pressed ? 0ms : 160ms; easing: ease-out; } // no lag while dragging
-                background: Theme.side;
-                Rectangle { x: parent.width - 1px; width: 1px; background: edge-ta.has-hover || edge-ta.pressed ? Theme.accent : Theme.hair; }
-                // drag the edge to resize; double-click resets
-                edge-ta := TouchArea {
-                    enabled: !side-compact;
-                    x: parent.width - 4px;
-                    width: 8px;
-                    mouse-cursor: col-resize;
-                    moved => { if self.pressed { root.side-w = Math.clamp(root.side-w + self.mouse-x - self.pressed-x, 180px, 420px); } }
-                    pointer-event(e) => { if e.kind == PointerEventKind.up { root.side-width(root.side-w); } }
-                    double-clicked => { root.side-w = 236px; root.side-width(236px); }
-                }
-                VerticalLayout {
-                    padding: 12px;
-                    padding-top: 14px;
-                    spacing: 1px;
-                    // identity
-                    HorizontalLayout {
-                        height: 46px;
-                        padding-left: side-compact ? (parent.width - 24px - 30px) / 2 : 6px;
-                        spacing: 10px;
-                        Rectangle {
-                            y: (parent.height - 30px) / 2;
-                            width: 30px;
-                            height: 30px;
-                            border-radius: 8px;
-                            background: @linear-gradient(160deg, Theme.accent.brighter(25%) 0%, Theme.accent 100%);
-                            drop-shadow-blur: 4px;
-                            drop-shadow-offset-y: 1px;
-                            drop-shadow-color: rgba(0, 0, 0, 0.25);
-                            mark-ta := TouchArea {
-                                enabled: side-collapsed && !narrow;
-                                mouse-cursor: self.enabled ? pointer : default;
-                                clicked => { root.toggle-side(); }
-                            }
-                            for q in 4: Rectangle {
-                                x: 8px + Math.mod(q, 2) * 8px;
-                                y: 8px + Math.floor(q / 2) * 8px;
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 1.8px;
-                                background: Theme.on-accent;
-                                opacity: q == 3 ? 0.55 : 1;
-                            }
-                            // the agent in use, in its colour
-                            Rectangle { x: parent.width - 8px; y: parent.height - 8px; width: 11px; height: 11px; border-radius: 5.5px; background: agent-tint; border-width: 2px; border-color: Theme.side; }
-                        }
-                        if !side-compact: VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            spacing: 1px;
-                            Text { text: "Cove"; color: Theme.ink; font-size: 14px; font-weight: 700; }
-                            Text { text: project-count + " projects"; color: Theme.faint; font-size: 11px; }
-                        }
-                        if !side-compact: HorizontalLayout {
-                            spacing: 0px;
-                            Btn { y: (parent.height - self.height) / 2; width: 30px; height: 30px; icon: Icons.plus; quiet: true; tip: "New project"; clicked => { new-from-chat = false; new-open = true; } }
-                            Btn { y: (parent.height - self.height) / 2; width: 30px; height: 30px; icon: Icons.sidebar; quiet: true; tip: "Collapse sidebar (Ctrl+B)"; clicked => { root.toggle-side(); } }
-                        }
-                    }
-                    Rectangle { height: 10px; }
-                    NavItem { text: "Home"; icon: Icons.home; badge: agents.length; active: sec == "home"; compact: side-compact; clicked => { root.go("home", ""); root.scroll-section("home"); } }
-                    NavItem { text: "Chat"; icon: Icons.chat; active: page == "chat"; compact: side-compact; clicked => { root.mode-changed("chat"); } }
-                    NavItem { text: "Activity"; icon: Icons.chart; active: sec == "activity"; compact: side-compact; clicked => { root.go("home", ""); root.scroll-section("activity"); } }
-                    NavItem { text: "All projects"; icon: Icons.grid; count: project-count; active: sec == "list" || nav == "list"; compact: side-compact; clicked => { root.go("home", ""); root.scroll-section("list"); } }
-                    // pinned, collections and chats scroll when they outgrow the window
-                    side-sv := ScrollView {
-                        vertical-stretch: 1;
-                        content-width: self.visible-width;
-                        content-height: side-col.preferred-height;
-                        side-col := VerticalLayout {
-                            width: side-sv.visible-width;
-                            spacing: 1px;
-                            alignment: start;
-                            if pinned-items.length > 0 && !side-compact: SideHead { text: "Pinned"; }
-                            if pinned-items.length > 0 && side-compact: Rectangle { height: 14px; }
-                            for p in pinned-items: NavItem {
-                                text: p.name;
-                                has-project: true;
-                                project: p;
-                                compact: side-compact;
-                                clicked => { root.show-project(p.idx); }
-                            }
-                            if !side-compact: SideHead { text: "Collections"; }
-                            if side-compact: Rectangle { height: 14px; }
-                            for c in colls: NavItem {
-                                text: c.name;
-                                hue: c.hue;
-                                count: c.count;
-                                active: nav == "coll:" + c.name;
-                                compact: side-compact;
-                                clicked => { root.go("coll", c.name); }
-                            }
-                            // chats: conversations with the assistant, kept apart from projects
-                            if !side-compact: HorizontalLayout {
-                                height: 30px;
-                                SideHead { text: "Chats"; horizontal-stretch: 1; }
-                                Rectangle {
-                                    y: 8px;
-                                    width: 22px;
-                                    height: 22px;
-                                    border-radius: 6px;
-                                    background: nc-ta.has-hover ? Theme.panel : transparent;
-                                    accessible-role: button;
-                                    accessible-label: "New chat";
-                                    accessible-action-default => { root.new-chat(); }
-                                    nc-ta := TouchArea { mouse-cursor: pointer; clicked => { root.new-chat(); } }
-                                    Icon { d: Icons.plus; size: 14px; color: Theme.faint; }
-                                }
-                            }
-                            if side-compact: Rectangle { height: 14px; }
-                            if side-compact: NavItem { text: "New chat"; icon: Icons.chat; compact: true; clicked => { root.new-chat(); } }
-                            for c in chats: NavItem {
-                                text: c.title;
-                                icon: Icons.chat;
-                                active: mode == "chat" && chat-id == c.id;
-                                compact: side-compact;
-                                has-menu: true;
-                                clicked => { root.open-chat(c.id); }
-                                menu => {
-                                    cm-id = c.id;
-                                    cm-title = c.title;
-                                    cm-y = self.absolute-position.y - root.absolute-position.y + self.height;
-                                    chat-pop.show();
-                                }
-                            }
-                            if !side-compact && (chats-more > 0 || chats-all): Rectangle {
-                                height: 26px;
-                                accessible-role: button;
-                                accessible-label: more-t.text;
-                                accessible-action-default => { root.toggle-chats(); }
-                                more-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-chats(); } }
-                                more-t := Text {
-                                    x: 36px;
-                                    text: chats-all ? "Show fewer" : "Show " + chats-more + " more";
-                                    color: more-ta.has-hover ? Theme.soft : Theme.faint;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                    // usage
-                    if has-usage && !side-compact: VerticalLayout {
-                        vertical-stretch: 0;
-                        padding-left: 9px;
-                        padding-right: 9px;
-                        padding-bottom: 12px;
-                        spacing: 10px;
-                        Text { text: "Claude usage" + (usage-model == "" ? "" : " · " + usage-model); color: Theme.faint; font-size: 11px; font-weight: 650; }
-                        Meter { label: "5 hours"; value: usage-five; note: usage-five-note; }
-                        Meter { label: "Week"; value: usage-week; note: usage-week-note; }
-                    }
-                    Rectangle { height: 1px; background: Theme.hair; }
-                    Rectangle { height: 6px; }
-                    agent-row := NavItem {
-                        text: agent-label;
-                        icon: Icons.terminal;
-                        tint: agent-tint;
-                        tinted: true;
-                        trailing: Icons.chevron;
-                        compact: side-compact;
-                        clicked => { agent-menu.show(); }
-                    }
-                    NavItem { text: "Settings"; icon: Icons.sliders; active: nav == "settings"; compact: side-compact; clicked => { root.go("settings", ""); } }
-                    if side-compact: NavItem { text: "New project"; icon: Icons.plus; compact: true; clicked => { new-from-chat = false; new-open = true; } }
-                    if side-collapsed && !narrow: NavItem { text: "Expand sidebar"; icon: Icons.sidebar; compact: true; clicked => { root.toggle-side(); } }
-                }
-                agent-menu := PopupWindow {
-                    x: 12px;
-                    y: agent-row.y - agent-names.length * 32px - 14px;
-                    width: 212px;
-                    Rectangle {
-                        background: Theme.solid;
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: Theme.hair;
-                        drop-shadow-blur: 24px;
-                        drop-shadow-offset-y: 8px;
-                        drop-shadow-color: rgba(0, 0, 0, 0.30);
-                        VerticalLayout {
-                            padding: 5px;
-                            for name[k] in agent-names: Rectangle {
-                                height: 32px;
-                                border-radius: 7px;
-                                background: ata.has-hover ? Theme.accent.with-alpha(0.22) : transparent;
-                                ata := TouchArea { clicked => { root.set-choice("agent", k); } }
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 9px;
-                                    Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 4.5px; background: agent-colors[k]; }
-                                    Text { text: name; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                    if k == agent-index: Icon { y: (parent.height - self.height) / 2; d: Icons.check; size: 15px; color: Theme.accent-text; }
-                                }
-                            }
-                        }
-                    }
-                }
+        // ======== the page
+        body := Rectangle {
+            x: docked ? side.width : 0px;
+            width: root.width - self.x;
+            height: parent.height;
+            // the margin line; on today's page it begins under the desk
+            Rectangle { x: mw; y: page == "today" ? Math.max(0px, sv.y + desk-h + sv.content-y) : 0px; height: Math.max(0px, parent.height - self.y); width: 1px; background: Theme.margin; }
+
+            // without the sidebar, a strip with the way back to it
+            if shut: Rectangle {
+                y: 0;
+                height: 46px;
+                Btn { x: 10px; y: 8px; icon: Icons.menu; quiet: true; tip: "Show the sidebar"; clicked => { if narrow { peek = true; } else { root.toggle-side(); } } }
             }
+            sv := ScrollView {
+                y: shut ? 46px : 0px;
+                width: parent.width;
+                height: parent.height - self.y - (talks ? ask.height : 0px);
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: col.preferred-height;
+                col := VerticalLayout {
+                    width: sv.visible-width;
+                    padding-top: shut ? 0px : 22px;
+                    padding-bottom: 18px;
+                    alignment: start;
 
-            // ---- main column
-            VerticalLayout {
-                horizontal-stretch: 1;
-                stage := Rectangle {
-                    vertical-stretch: 1;
-                    // ======== HOME: one scroll — desk, activity, projects
-                    hsv := ScrollView {
-                        visible: page == "home" || (chatting && from-page == "home" && ct < 1);
-                        opacity: 1 - ct;
-                        changed content-y => { root.update-sec(); root.update-dock(); }
-                        width: parent.width;
-                        height: parent.height;
-                        content-width: self.visible-width;
-                        content-height: hcol.preferred-height;
-                        hcol := VerticalLayout {
-                            width: hsv.visible-width;
-                            padding-bottom: 28px;
-                            spacing: 14px;
-                            alignment: start;
-                            hero := Rectangle {
-                                desk-ta := TouchArea { } // the orb follows the pointer anywhere on the desk
-                                property <bool> wide: self.width >= 1180px;
-                                property <bool> two: self.width >= 700px;
-                                property <length> pad: 24px;
-                                property <length> side-w: 284px;
-                                property <length> below: wide ? 0px : 14px + (two ? Math.max(left.preferred-height, right.preferred-height) : left.preferred-height + 14px + right.preferred-height) + pad;
-                                height: wide
-                                    ? Math.max(hsv.visible-height - 64px, Math.max(mid.preferred-height, Math.max(left.preferred-height, right.preferred-height)) + 2 * pad)
-                                    : Math.max(hsv.visible-height - 64px, mid.preferred-height + 2 * pad) + below;
-                                mid := VerticalLayout {
-                                    x: wide ? 2 * hero.pad + hero.side-w : hero.pad;
-                                    width: wide ? parent.width - 4 * hero.pad - 2 * hero.side-w : parent.width - 2 * hero.pad;
-                                    y: Math.max(hero.pad, ((wide ? parent.height : Math.max(hsv.visible-height, self.preferred-height + 2 * hero.pad)) - self.preferred-height) / 2);
-                                    height: self.preferred-height;
-                                    spacing: 16px;
-                                    orb-slot := Rectangle { height: 400px; }
-                                    VerticalLayout {
-                                        spacing: 4px;
-                                        Text { text: greeting; color: Theme.ink; font-size: 30px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
-                                        Text { text: desk-sub; color: Theme.soft; font-size: Theme.t-lead; horizontal-alignment: center; wrap: word-wrap; }
-                                    }
-                                    // the search bar rests here on the desk; it is drawn by the overlay below
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        input-slot := Rectangle { width: Math.min(700px, parent.width); height: 54px + bar.extra * (1 - ct); } // grows with a multi-line message, pushing the desk down
-                                    }
-                                    if query != "" && suggest.length > 0: HorizontalLayout {
-                                        alignment: center;
-                                        Panel {
-                                            width: Math.min(640px, parent.width);
-                                            VerticalLayout {
-                                                padding: 6px;
-                                                for s[k] in suggest: ListRow { title: s.title; sub: s.sub; selected: k == sel; clicked => { root.show-project(s.idx); } }
-                                            }
-                                        }
-                                    }
-                                    if msgs.length > 0 && mode == "code": HorizontalLayout {
-                                        alignment: center;
-                                        VerticalLayout {
-                                            width: Math.min(640px, parent.width);
-                                            spacing: 8px;
-                                            for m in msgs: Bubble { text: m.text; user: m.user; blocks: m.blocks; meta: m.meta; copy(t) => { root.copy-text(t); } link(u) => { root.open-link(u); } speak(t) => { root.read-aloud(t); } }
-                                            HorizontalLayout {
-                                                alignment: end;
-                                                spacing: 8px;
-                                                if chat-active: Btn { text: "Make it a project"; icon: Icons.plus; clicked => { root.make-project(); } }
-                                                Btn { text: "Clear"; quiet: true; clicked => { root.clear-chat(); } }
-                                            }
-                                        }
-                                    }
-                                    // pick up where you left off: the latest session of each recent project
-                                    if recent-chips.length > 0 && (msgs.length == 0 || mode == "chat"): VerticalLayout {
-                                        cache-rendering-hint: true;
-                                        spacing: 8px;
-                                        Text { text: "Pick up where you left off"; color: Theme.faint; font-size: Theme.t-small; horizontal-alignment: center; }
-                                        // four in a row; two rows of two when the window is narrow
-                                        FlexboxLayout {
-                                            alignment: center;
-                                            spacing: 8px;
-                                            for c in recent-chips: Rectangle {
-                                                height: 44px;
-                                                width: Math.min(Math.min(230px, (mid.width - 24px) / (mid.width < 640px ? 2 : 4)), chip-lay.preferred-width);
-                                                border-radius: 22px;
-                                                background: chip-ta.has-hover ? Theme.panel-hi : Theme.panel;
-                                                border-width: 1px;
-                                                border-color: Theme.hair;
-                                                accessible-role: button;
-                                                accessible-label: "Continue " + c.item.name + ": " + c.title;
-                                                accessible-action-default => { root.resume-in(c.item.idx, c.id); }
-                                                chip-ta := TouchArea { mouse-cursor: pointer; clicked => { root.resume-in(c.item.idx, c.id); } }
-                                                chip-lay := HorizontalLayout {
-                                                    padding-left: 7px;
-                                                    padding-right: 14px;
-                                                    spacing: 8px;
-                                                    Squircle { y: (parent.height - 28px) / 2; hue: c.item.hue; initials: c.item.initials; icon: c.item.icon; has-icon: c.item.has-icon; size: 28px; }
-                                                    VerticalLayout {
-                                                        alignment: center;
-                                                        spacing: 0px;
-                                                        Text { text: c.item.name; color: Theme.ink; font-size: Theme.t-small; font-weight: 650; overflow: elide; }
-                                                        Text { text: c.when + " · " + c.title; color: Theme.faint; font-size: 11px; overflow: elide; }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // wraps onto more lines when the window is narrow
-                                    FlexboxLayout {
-                                        cache-rendering-hint: true;
-                                        alignment: stretch;
-                                        cross-axis-alignment: stretch; // cards in a row share one height
-                                        spacing: 12px;
-                                        padding-top: 6px;
-                                        Widget {
-                                            horizontal-stretch: 1;
-                                            min-width: 240px;
-                                            title: "Today";
-                                            icon: Icons.sun;
-                                            tint: #ffcf33;
-                                            VerticalLayout {
-                                                padding-left: 4px;
-                                                spacing: 4px;
-                                                alignment: start;
-                                                Text { text: desk-date; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; wrap: word-wrap; }
-                                                if today-line != "": Text { text: today-line; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                                                Rectangle { height: 8px; }
-                                                HorizontalLayout {
-                                                    alignment: start;
-                                                    Btn { text: "What should I do next?"; icon: Icons.spark; tip: "Ask with your projects, to-dos and deadlines in mind"; clicked => { root.what-next(); } }
-                                                }
-                                            }
-                                        }
-                                        Widget { horizontal-stretch: 1; min-width: 200px; title: "System"; icon: Icons.cpu; tint: #8e9bb0; count: false; StatList { stats: sys-stats; } }
-                                        if screen-total != "": Widget { horizontal-stretch: 1; min-width: 200px; title: "Screen time"; action: screen-total; icon: Icons.hourglass; tint: #2fcfbf; rows: screen-apps; max-rows: 3; }
-                                    }
-                                }
-                                left := VerticalLayout {
-                                    cache-rendering-hint: true; // static between changes: kept as a layer so orb frames do not redraw it
-                                    x: wide ? hero.pad : hero.pad;
-                                    width: wide ? hero.side-w : two ? (parent.width - 2 * hero.pad - 14px) / 2 : parent.width - 2 * hero.pad;
-                                    y: wide ? (parent.height - self.preferred-height) / 2 : mid.y + mid.height + 14px + hero.pad;
-                                    height: self.preferred-height;
-                                    spacing: 12px;
-                                    if wx.has: WeatherCard { w: wx; }
-                                    Widget { title: "Coming up"; icon: Icons.calendar; tint: #ff9f0a; rows: upcoming; note: upcoming-note; max-rows: 5; row-clicked(r) => { root.desk-open(r); } }
-                                    Widget { title: "To do"; icon: Icons.check; tint: #30d158; lead: "check"; rows: todos; note: "Nothing open. Type todo: something to add one."; max-rows: 5; row-clicked(r) => { root.desk-open(r); } }
-                                }
-                                right := VerticalLayout {
-                                    x: wide ? parent.width - hero.pad - hero.side-w : two ? hero.pad + left.width + 14px : hero.pad;
-                                    width: left.width;
-                                    y: wide ? (parent.height - self.preferred-height) / 2 : two ? left.y : left.y + left.height + 14px;
-                                    height: self.preferred-height;
-                                    spacing: 12px;
-                                    Widget {
-                                        title: agents.length > 0 ? "Agents · " + agents.length : "Agents";
-                                        icon: Icons.terminal;
-                                        tint: #c77dff;
-                                        note: agents.length == 0 ? "No agents running." : "";
-                                        VerticalLayout {
-                                            spacing: 0px;
-                                                for a[i] in agents: Rectangle {
-                                                    height: 48px;
-                                                    border-radius: 9px;
-                                                    background: lta.has-hover ? Theme.panel-hi : transparent;
-                                                    accessible-role: button;
-                                                    accessible-label: a.name + ", " + a.state;
-                                                    accessible-action-default => { root.jump(i); }
-                                                    lta := TouchArea { clicked => { root.jump(i); } mouse-cursor: pointer; }
-                                                    HorizontalLayout {
-                                                        padding-left: 2px;
-                                                        padding-right: 8px;
-                                                        spacing: 8px;
-                                                        Rectangle {
-                                                            width: 44px;
-                                                            Squircle { hue: a.hue; initials: a.initials; icon: a.icon; has-icon: a.has-icon; size: 30px; x: (parent.width - 30px) / 2; y: (parent.height - 30px) / 2; }
-                                                            Orbit { state: a.state; size: 30px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-                                                        }
-                                                        VerticalLayout {
-                                                            alignment: center;
-                                                            horizontal-stretch: 1;
-                                                            Text { text: a.name; color: Theme.ink; font-weight: 600; overflow: elide; }
-                                                            Text { text: a.tool; color: a.tint; font-size: Theme.t-small; font-weight: 600; overflow: elide; }
-                                                        }
-                                                        if lta.has-hover: Icon { y: (parent.height - self.height) / 2; d: Icons.jump; size: 16px; color: Theme.soft; }
-                                                        Text {
-                                                            text: a.state == "working" ? "Working" : a.state == "waiting" ? "Needs you" : a.state == "idle" ? "Idle" : "Running";
-                                                            color: a.state == "working" ? Theme.live : a.state == "waiting" ? Theme.warm : Theme.soft;
-                                                            font-size: Theme.t-small;
-                                                            font-weight: 600;
-                                                            vertical-alignment: center;
-                                                        }
-                                                    }
-                                                }
-                                        }
-                                    }
-                                    if unsaved.length > 0: Widget { title: "Unpushed work"; icon: Icons.branch; tint: #ffae3b; rows: unsaved; max-rows: 5; row-clicked(r) => { root.desk-open(r); } }
-                                    if mail-on: Widget { cache-rendering-hint: true; title: "Inbox"; icon: Icons.mail; tint: #3d9bff; rows: mail; note: mail-note; action: mail-busy ? "" : "Refresh"; action-clicked => { root.refresh-mail(); } row-clicked(r) => { root.desk-open(r); } }
-                                    Widget { cache-rendering-hint: true; title: "Notifications"; icon: Icons.bell; tint: #ff5c7c; rows: notifs; note: "Nothing new."; max-rows: 4; }
-                                }
-                                if wide: Rectangle {
-                                    y: hsv.visible-height - 64px - 40px;
-                                    height: 30px;
-                                    width: hint.preferred-width + 20px;
-                                    x: (parent.width - self.width) / 2;
-                                    border-radius: 15px;
-                                    background: hta.has-hover ? Theme.panel : transparent;
-                                    opacity: 1 - dock-raw * 2;
-                                    hta := TouchArea { mouse-cursor: pointer; clicked => { root.scroll-section("activity"); } }
-                                    hint := HorizontalLayout {
-                                        spacing: 6px;
-                                        padding-left: 10px;
-                                        Text { text: "Activity"; color: Theme.faint; font-size: Theme.t-small; vertical-alignment: center; }
-                                        Icon { y: (parent.height - self.height) / 2; d: Icons.down; size: 14px; color: Theme.faint; }
-                                    }
-                                }
-                            }
-                            act-sec := VerticalLayout {
-                                cache-rendering-hint: true;
-                                visible: -hsv.content-y + hsv.visible-height > self.y; // not drawn while below the fold
-                                padding-left: 24px;
-                                padding-right: 24px;
-                                padding-top: 12px;
-                                spacing: 14px;
-                            Text { text: "Activity"; color: Theme.ink; font-size: Theme.t-page; font-weight: 700; }
-                            if !act-loaded: Text { text: "Reading your sessions…"; color: Theme.soft; }
-                            if act-loaded: Panel {
-                                height: 70px;
-                                HorizontalLayout {
-                                    for f[i] in act-facts: FactCell { f: f; last: i == act-facts.length - 1; }
-                                }
-                            }
-                            if act-loaded: ChartCard {
-                                title: agent-label;
-                                sub: claude-sub;
-                                Heatmap { data: claude-heat; tint: agent-tint; }
-                            }
-                            ChartCard {
-                                title: gh-title;
-                                sub: gh-sub;
-                                if gh-note == "": Heatmap { data: gh-heat; tint: Theme.live; }
-                                if gh-note != "": Text { text: gh-note; color: Theme.soft; wrap: word-wrap; }
-                            }
-                            if act-loaded: HorizontalLayout {
-                                spacing: 14px;
-                                ChartCard {
-                                    horizontal-stretch: 1;
-                                    title: "Last 30 days";
-                                    sub: "prompts per day";
-                                    Columns { bars: month-bars; tint: agent-tint; idle: "Point at a bar for the day."; }
-                                }
-                                ChartCard {
-                                    horizontal-stretch: 1;
-                                    title: "Time of day";
-                                    sub: "last year";
-                                    Columns { bars: hour-bars; tint: Theme.accent; idle: "Point at a bar for the hour."; }
-                                }
-                            }
-                            if act-loaded: ChartCard {
-                                title: "When you work";
-                                sub: "weekday × hour, last year";
-                                Heatmap { data: punch; cols: 24; max-cell: 30px; tint: Theme.accent; }
-                            }
-                            if act-loaded && top-bars.length > 0: ChartCard {
-                                title: "Top projects";
-                                sub: "last 90 days";
-                                HBars { bars: top-bars; clicked(i) => { root.show-project(i); } }
-                            }
-                            }
-                            proj-sec := VerticalLayout {
-                                cache-rendering-hint: true;
-                                visible: -hsv.content-y + hsv.visible-height > self.y; // not drawn while below the fold
-                                padding-left: 24px;
-                                padding-right: 24px;
-                                padding-top: 12px;
-                                spacing: 14px;
-                                Text { text: "Projects"; color: Theme.ink; font-size: Theme.t-page; font-weight: 700; }
-                            if project-count == 0: Panel {
-                                VerticalLayout {
-                                    padding: 22px;
-                                    spacing: 10px;
-                                    Text { text: "Where do your projects live?"; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; }
-                                    Text { text: "Add the folders that hold your projects. Every folder inside them shows up here."; color: Theme.soft; wrap: word-wrap; }
-                                    HorizontalLayout { alignment: start; Btn { text: "Add folders"; primary: true; clicked => { root.go("settings", ""); } } }
-                                }
-                            }
-                            SectionHead { text: "Recent"; link: "All projects"; link-clicked => { root.go("list", ""); } }
-                            TileGrid {
-                                items: recent;
-                                open(n) => { root.open(n); }
-                                details(n) => { root.show-project(n); }
-cont(n) => { root.continue-project(n); }
-                                menu(n, x, y) => { root.show-menu(n, x, y); }
-                            }
-                            VerticalLayout {
-                                spacing: 10px;
-                                for g in groups: VerticalLayout {
-                                    spacing: 10px;
-                                    SectionHead { text: g.title; hue: g.items.length > 0 ? g.items[0].hue : -1; count: g.items.length; }
-                                    TileGrid {
-                                        items: g.items;
-                                        open(n) => { root.open(n); }
-                                        details(n) => { root.show-project(n); }
-cont(n) => { root.continue-project(n); }
-                                        menu(n, x, y) => { root.show-menu(n, x, y); }
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
-
-                    // ======== OTHER PAGES
-                    sv := ScrollView {
-                        visible: page != "home";
-                        width: parent.width;
-                        height: parent.height;
-                        content-width: self.visible-width;
-                        content-height: col.preferred-height;
-                        col := VerticalLayout {
-                            width: sv.visible-width;
-                            padding-top: 84px; // under the pinned search bar
-                            padding-left: 24px;
-                            padding-right: 24px;
-                            padding-bottom: 28px;
-                            spacing: 14px;
-                            alignment: start;
-
-                        // ======== ALL PROJECTS / COLLECTION / SEARCH RESULTS
-                        if page == "list": Text { text: list-title; color: Theme.ink; font-size: Theme.t-page; font-weight: 700; }
-                        if page == "list" && searching && query != "": ListRow {
-                            title: "Ask: “" + query + "”";
-                            sub: "Enter sends it to the assistant";
-                            clicked => { root.submit(query); }
-                        }
-                        if page == "list" && list-groups.length == 0: Text { text: "No project matches. Press Enter to ask the assistant."; color: Theme.soft; }
-                        if page == "list": VerticalLayout {
-                            spacing: 10px;
-                            for g in list-groups: VerticalLayout {
-                                spacing: 10px;
-                                if g.title != "": SectionHead { text: g.title; hue: g.items.length > 0 ? g.items[0].hue : -1; count: g.items.length; }
-                                TileGrid {
-                                    items: g.items;
-                                    open(n) => { root.open(n); }
-                                    details(n) => { root.show-project(n); }
-cont(n) => { root.continue-project(n); }
-                                    menu(n, x, y) => { root.show-menu(n, x, y); }
-                                }
-                            }
-                        }
-
-                        // ======== PROJECT
-                        if page == "project": HorizontalLayout {
-                            alignment: start;
-                            Btn { text: "Back"; icon: Icons.back; clicked => { root.go("back", ""); } }
-                        }
-                        // the project's tile colour carries into its page: the one coloured surface here
-                        if page == "project": Rectangle {
-                            border-radius: 18px;
-                            background: @linear-gradient(135deg, Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.30 : 0.24) 0%, Theme.hue-bottom(proj.hue).with-alpha(Theme.dark ? 0.06 : 0.04) 75%);
-                            border-width: 1px;
-                            border-color: Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.30 : 0.36);
-                            drop-shadow-blur: 22px;
-                            drop-shadow-offset-y: 6px;
-                            drop-shadow-color: Theme.shadow;
-                            Rectangle { x: 18px; y: 1px; width: parent.width - 36px; height: 1px; background: Theme.top; }
-                            VerticalLayout {
-                                padding: 22px;
-                                spacing: 16px;
-                                HorizontalLayout {
-                                    spacing: 18px;
-                                    Squircle { hue: proj.hue; initials: proj.initials; icon: proj.icon; has-icon: proj.has-icon; size: 76px; drop-shadow-blur: 14px; drop-shadow-offset-y: 5px; drop-shadow-color: Theme.hue-bottom(proj.hue).with-alpha(0.35); }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 6px;
-                                        Text { text: proj.name; color: Theme.ink; font-size: Theme.t-page; font-weight: 750; overflow: elide; }
-                                        HorizontalLayout {
-                                            spacing: 10px;
-                                            alignment: start;
-                                            Rectangle {
-                                                y: (parent.height - 22px) / 2;
-                                                width: chip.preferred-width + 20px;
-                                                height: 22px;
-                                                border-radius: 11px;
-                                                background: Theme.hue-top(proj.hue).with-alpha(Theme.dark ? 0.24 : 0.18);
-                                                chip := Text { text: proj-coll; color: Theme.ink; font-size: Theme.t-small; font-weight: 600; }
-                                            }
-                                            if proj.state != "": HorizontalLayout {
-                                                spacing: 6px;
-                                                Rectangle { y: (parent.height - 7px) / 2; width: 7px; height: 7px; border-radius: 3.5px; background: proj.state == "waiting" ? Theme.warm : proj.state == "idle" ? Theme.faint : Theme.live; }
-                                                Text { text: proj.state == "working" ? "Agent working" : proj.state == "waiting" ? "Agent needs you" : "Agent idle"; color: proj.state == "working" ? Theme.live : proj.state == "waiting" ? Theme.warm : Theme.soft; font-size: Theme.t-small; font-weight: 650; vertical-alignment: center; }
-                                            }
-                                            Text { text: proj-facts; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; overflow: elide; }
-                                        }
-                                    }
-                                }
-                                if proj-desc != "": Text { text: proj-desc; color: Theme.soft; font-size: Theme.t-lead; wrap: word-wrap; }
-                                FlexboxLayout {
-                                    flex-wrap: wrap; // a narrow window puts the rest of the buttons on a second line
-                                    spacing-horizontal: 8px;
-                                    spacing-vertical: 8px;
-                                    Btn { text: "New session"; icon: Icons.plus; primary: true; clicked => { root.open(proj.idx); } }
-                                    if proj.meta != "No sessions yet": Btn { text: "Continue"; icon: Icons.resume; clicked => { root.continue-project(proj.idx); } }
-                                    for a[i] in proj-actions: Btn { text: "Run " + a; icon: Icons.play; clicked => { root.run-action(i); } }
-                                    Btn { text: "Code"; icon: Icons.code; tip: "Open in editor"; clicked => { root.tool("editor", proj.idx); } }
-                                    Btn { text: "Terminal"; icon: Icons.terminal; tip: "Terminal"; clicked => { root.tool("terminal", proj.idx); } }
-                                    Btn { text: "Files"; icon: Icons.folder; tip: "Files"; clicked => { root.tool("files", proj.idx); } }
-                                    if proj-github: Btn { text: "GitHub"; icon: Icons.globe; tip: "GitHub"; clicked => { root.tool("github", proj.idx); } }
-                                    if proj-notes: Btn { text: "Notes"; icon: Icons.notes; tip: "Notes"; clicked => { root.tool("notes", proj.idx); } }
-                                }
-                            }
-                        }
-                        if page == "project" && proj-restore: Rectangle {
-                            border-radius: 14px;
-                            background: Theme.warm.with-alpha(Theme.dark ? 0.12 : 0.10);
-                            border-width: 1px;
-                            border-color: Theme.warm.with-alpha(0.35);
+                    // ======== TODAY: the desk
+                    if page == "today": desk := Rectangle {
+                        property <bool> wide: body.width >= 860px;
+                        property <bool> two: body.width >= 700px;
+                        property <length> pad: tight ? 16px : 26px;
+                        property <length> aside: Math.min(290px, body.width * 0.25);
+                        property <length> orb-size: body.width >= 1100px ? 320px : 260px;
+                        height: dl.preferred-height;
+                        init => { desk-h = self.height; }
+                        changed height => { desk-h = self.height; }
+                        dl := VerticalLayout {
+                            padding-left: pad;
+                            padding-right: pad;
+                            padding-bottom: 16px;
+                            spacing: 16px;
                             HorizontalLayout {
-                                padding: 12px;
-                                padding-left: 16px;
-                                spacing: 12px;
-                                VerticalLayout {
+                                spacing: 20px;
+                                if wide: VerticalLayout {
+                                    width: aside;
+                                    padding-top: 36px;
                                     alignment: center;
-                                    spacing: 2px;
+                                    spacing: 14px;
+                                    if wx.has: WeatherCard { w: wx; }
+                                    if !wx.has && screen-total != "": Gauge { title: "Screen time"; kind: "screen"; note: screen-total; stats: screen-apps; }
+                                }
+                                VerticalLayout {
                                     horizontal-stretch: 1;
-                                    Text { text: "Needs setup"; color: Theme.warm; font-weight: 700; }
-                                    Text { text: "REINSTALL.md lists what was removed. Run may fail until it is back."; color: Theme.soft; font-size: Theme.t-small; wrap: word-wrap; }
-                                }
-                                Btn { y: (parent.height - self.height) / 2; text: "Set it up"; tip: "Have the agent restore it"; clicked => { root.restore-project(); } }
-                            }
-                        }
-                        if page == "project" && proj-health.length > 0: Panel {
-                            height: hl.preferred-height;
-                            hl := FlexboxLayout {
-                                alignment: stretch;
-                                padding-top: 4px;
-                                padding-bottom: 4px;
-                                for f[i] in proj-health: FactCell { f: f; last: true; min-width: 130px; horizontal-stretch: 1; }
-                            }
-                        }
-                        if page == "project" && proj-servers.length + proj-prs.length > 0: VerticalLayout {
-                            spacing: 6px;
-                            for s in proj-servers: ListRow { title: s.title; sub: s.sub; clicked => { root.open-url(s.id); } }
-                            for s in proj-prs: ListRow { title: s.title; sub: s.sub; clicked => { root.open-url(s.id); } }
-                        }
-                        if page == "project" && (proj-todos.length > 0 || proj-can-add): SectionHead { text: proj-todo-head; }
-                        if page == "project" && (proj-todos.length > 0 || proj-can-add): Panel {
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 0px;
-                                for t[i] in proj-todos: HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    padding-top: 7px;
-                                    padding-bottom: 7px;
-                                    spacing: 12px;
-                                    // the box ticks it off in the roadmap note
-                                    Rectangle {
-                                        width: 18px;
-                                        height: 18px;
-                                        border-radius: 5px;
-                                        border-width: 1.5px;
-                                        property <bool> hot: bta.has-hover || tfs.has-focus;
-                                        border-color: tfs.has-focus ? Theme.accent : hot ? Theme.live : Theme.faint;
-                                        background: hot ? Theme.live.with-alpha(0.16) : transparent;
-                                        accessible-role: checkbox;
-                                        accessible-label: "Done: " + t;
-                                        accessible-action-default => { root.tick-todo(i); }
-                                        if hot: Icon { d: Icons.check; size: 13px; weight: 2.2px; color: Theme.live; }
-                                        // Tab reaches each box; Space or Enter ticks it
-                                        tfs := FocusScope {
-                                            key-pressed(e) => {
-                                                if e.text == " " || e.text == Key.Return { root.tick-todo(i); return accept; }
-                                                reject
-                                            }
-                                        }
-                                        bta := TouchArea { mouse-cursor: pointer; clicked => { root.tick-todo(i); } }
-                                    }
-                                    Text { text: t; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; }
-                                }
-                                if proj-todo-more > 0: Text { x: 40px; height: 28px; text: proj-todo-more + " more in the roadmap note"; color: Theme.faint; font-size: Theme.t-small; vertical-alignment: center; }
-                                if proj-can-add: HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 6px;
-                                    padding-top: 4px;
-                                    padding-bottom: 4px;
-                                    spacing: 12px;
-                                    Icon { d: Icons.plus; size: 18px; weight: 1.8px; color: Theme.faint; y: (parent.height - self.height) / 2; }
-                                    Rectangle {
-                                        height: 30px;
-                                        tin := TextInput {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            vertical-alignment: center;
-                                            color: Theme.ink;
-                                            single-line: true;
-                                            selection-background-color: Theme.accent.with-alpha(0.35);
-                                            accessible-label: "Add a to-do";
-                                            accepted => { if self.text.character-count > 0 { root.add-todo(self.text); self.text = ""; } }
-                                        }
-                                        if tin.text == "": Text { width: parent.width; height: parent.height; text: "Add a to-do"; color: Theme.faint; vertical-alignment: center; }
-                                    }
-                                }
-                            }
-                        }
-                        if page == "project": SectionHead { text: "Sessions"; }
-                        if page == "project" && proj-loading: Text { text: "Loading…"; color: Theme.soft; }
-                        if page == "project" && !proj-loading && proj-sessions.length == 0: Text { text: "No sessions yet"; color: Theme.soft; }
-                        if page == "project": VerticalLayout {
-                            spacing: 6px;
-                            for s in proj-sessions: ListRow { title: s.title; sub: s.sub; clicked => { root.resume(s.id); } }
-                        }
-
-                        // ======== SETTINGS
-                        if page == "settings": Text { text: "Settings"; color: Theme.ink; font-size: Theme.t-page; font-weight: 700; }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 14px;
-                                Text { text: "Apps"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                GridLayout {
-                                    spacing-horizontal: 18px;
-                                    width: Math.min(parent.width - 36px, 480px);
-                                    spacing-vertical: 10px;
-                                    Row { Label { text: "Coding agent"; } ComboBox { model: agent-names; current-index: agent-index; selected => { root.set-choice("agent", self.current-index); } } }
-                                    Row { Label { text: "Terminal"; } ComboBox { model: term-names; current-index: term-index; selected => { root.set-choice("terminal", self.current-index); } } }
-                                    Row { Label { text: "Code editor"; } ComboBox { model: editor-names; current-index: editor-index; selected => { root.set-choice("editor", self.current-index); } } }
-                                    Row { Label { text: "Browser"; } ComboBox { model: browser-names; current-index: browser-index; selected => { root.set-choice("browser", self.current-index); } } }
-                                    Row { Label { text: "File manager"; } ComboBox { model: files-names; current-index: files-index; selected => { root.set-choice("files", self.current-index); } } }
-                                    Row { Label { text: "Local model"; } LineEdit { text: local-model; placeholder-text: "Off. Ollama model, e.g. qwen3-coder (Enter)"; accepted(t) => { root.set-local-model(t); } } }
-                                    Row { Label { text: "Updates"; } Switch { text: "Install new versions automatically"; checked: auto-update; toggled => { root.set-flag("auto-update", self.checked); } } }
-                                    Row { Label { text: "Inbox"; } Switch { text: "Show unread mail and events (asks Claude Code)"; checked: mail-on; toggled => { root.set-flag("mail", self.checked); } } }
-                                    Row { Label { text: "Windows"; } Switch { text: "Name agent windows after the project"; checked: titles-on; toggled => { root.set-flag("titles", self.checked); } } }
-                                    Row { Label { text: "Alerts"; } Switch { text: "Tell me when an agent finishes or needs me"; checked: notify-on; toggled => { root.set-flag("notify", self.checked); } } }
-                                }
-                                Text { text: "Local model runs Claude Code, Codex, opencode or Aider on Ollama (localhost:11434) instead of the cloud. Leave it empty to use each agent's own models."; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                                Text { text: update-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                            }
-                        }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 14px;
-                                Text { text: "Look"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                GridLayout {
-                                    spacing-horizontal: 18px;
-                                    width: Math.min(parent.width - 36px, 480px);
-                                    spacing-vertical: 10px;
-                                    Row { Label { text: "Zoom"; } HorizontalLayout { spacing: 6px; alignment: start; Btn { text: "−"; clicked => { root.zoom(-1); } } Text { text: zoom-label; color: Theme.ink; vertical-alignment: center; min-width: 48px; horizontal-alignment: center; } Btn { text: "+"; clicked => { root.zoom(1); } } Btn { text: "Reset"; quiet: true; clicked => { root.zoom(0); } } } }
-                                    Row { Label { text: "Theme"; } ComboBox { model: ["System", "Light", "Dark"]; current-index: theme-index; selected => { root.set-choice("theme", self.current-index); } } }
-                                    Row { Label { text: "Glass"; } ComboBox { model: ["Auto", "Clear", "Frosted", "Solid"]; current-index: glass-index; selected => { root.set-choice("glass", self.current-index); } } }
-                                }
-                                Text { text: platform-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                            }
-                        }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 14px;
-                                Text { text: "Voice and chat"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                GridLayout {
-                                    spacing-horizontal: 18px;
-                                    width: Math.min(parent.width - 36px, 480px);
-                                    spacing-vertical: 10px;
-                                    Row { Label { text: "Talk back"; } Switch { text: "Speak replies in Chat mode"; checked: talkback; toggled => { root.set-flag("talkback", self.checked); } } }
-                                    Row { Label { text: "Voice engine"; } ComboBox { model: engine-names; current-index: engine-index; selected => { root.set-choice("engine", self.current-index); } } }
-                                    Row { Label { text: "Voice"; } ComboBox { enabled: voice-enabled; model: voice-names; current-index: voice-index; selected => { root.set-choice("voice", self.current-index); } } }
-                                    Row { Label { text: "Speed"; } ComboBox { model: speed-names; current-index: speed-index; selected => { root.set-choice("speed", self.current-index); } } }
-                                    Row { Label { text: ""; } HorizontalLayout { alignment: start; Btn { text: "Test voice"; icon: Icons.play; clicked => { root.test-voice(); } } } }
-                                    Row { Label { text: "Chat agent"; } ComboBox { model: chat-agent-names; current-index: chat-agent-index; selected => { root.chat-switch(self.current-index); } } }
-                                    Row { Label { text: "Dictation"; } Switch { text: "Send what you dictate automatically"; checked: auto-send; toggled => { root.set-flag("auto-send", self.checked); } } }
-                                    Row { Label { text: "Chat folder"; } LineEdit { text: chat-folder; placeholder-text: "~/Chats (press Enter to save)"; accepted(t) => { root.set-chat-dir(t); } } }
-                                }
-                                Text { text: voice-note; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                            }
-                        }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 10px;
-                                Text { text: "Project folders"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                Text { text: "Every folder inside these is a project. The collection name groups them in the sidebar."; color: Theme.soft; wrap: word-wrap; }
-                                for d[i] in scan-dirs: Rectangle {
-                                    height: 34px;
-                                    Text { x: 0; width: parent.width - 190px; height: parent.height; text: d.path; color: Theme.ink; vertical-alignment: center; overflow: elide; }
-                                    Text { x: parent.width - 180px; width: 140px; height: parent.height; text: d.collection; color: Theme.soft; vertical-alignment: center; overflow: elide; }
-                                    Btn { width: 34px; x: parent.width - 34px; y: (parent.height - self.height) / 2; icon: Icons.close; quiet: true; tip: "Remove " + d.path; clicked => { root.remove-scan(i); } }
-                                }
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    new-dir := LineEdit { placeholder-text: "Folder path"; horizontal-stretch: 1; }
-                                    new-coll := LineEdit { placeholder-text: "Collection"; width: 150px; }
-                                    Btn { text: "Add"; clicked => { root.add-scan(new-dir.text, new-coll.text); new-dir.text = ""; new-coll.text = ""; } }
-                                }
-                                if hidden.length > 0: Text { text: "Hidden projects"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                for h[i] in hidden: HorizontalLayout {
-                                    spacing: 10px;
-                                    Text { text: h; color: Theme.soft; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                    Btn { text: "Show"; clicked => { root.unhide(i); } }
-                                }
-                                Text { text: "Notes vault"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                Text { text: "An Obsidian vault with a note per project (path: in its frontmatter). Descriptions and to-dos come from it."; color: Theme.soft; wrap: word-wrap; }
-                                LineEdit { text: vault; placeholder-text: "No vault (press Enter to save)"; accepted(t) => { root.set-vault(t); } }
-                            }
-                        }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 10px;
-                                Text { text: "Keyboard"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                for k in [
-                                    { key: "Ctrl + K", what: "Find a project, session or command" },
-                                    { key: "Ctrl + F  or  /", what: "Search or ask" },
-                                    { key: "Ctrl + 1 … 4", what: "Home, Chat, Activity, Projects" },
-                                    { key: "Ctrl + ,", what: "Settings" },
-                                    { key: "Ctrl + =  /  −  /  0", what: "Zoom in, out, back to 100 %" },
-                                    { key: "Ctrl + B", what: "Show or hide the sidebar" },
-                                    { key: "Esc", what: "Clear, close, go back" },
-                                ]: HorizontalLayout {
-                                    spacing: 18px;
-                                    Text { text: k.key; color: Theme.ink; font-family: Theme.mono; font-size: Theme.t-small; min-width: 170px; vertical-alignment: center; }
-                                    Text { text: k.what; color: Theme.soft; vertical-alignment: center; }
-                                }
-                                Text { text: os-keys; color: Theme.faint; font-size: Theme.t-small; wrap: word-wrap; }
-                            }
-                        }
-                        if page == "settings": Panel {
-                            VerticalLayout {
-                                padding: 18px;
-                                spacing: 12px;
-                                Text { text: "About"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                                Text { text: update-note; color: Theme.soft; wrap: word-wrap; }
-                                HorizontalLayout {
                                     alignment: start;
-                                    spacing: 8px;
-                                    Btn { text: "Check for updates"; clicked => { root.check-updates(); } }
-                                    Btn { text: "Open settings folder"; quiet: true; clicked => { root.open-config(); } }
-                                    Btn { text: "Report a problem"; quiet: true; clicked => { root.report-issue(); } }
+                                    HorizontalLayout { alignment: center; orb := Orb { width: orb-size; height: orb-size; label: "Call Cove"; clicked => { root.call(); } } }
+                                    Text { text: heading; color: Theme.ink; font-size: 28px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+                                    Rectangle { height: 4px; }
+                                    Text { text: !loaded || !desk-ready ? "Reading your projects and notes" : cards-a.length == 0 ? "Nothing is due. What do you want to do?" : "What are we working on?"; color: Theme.soft; font-size: Theme.t-lead; horizontal-alignment: center; wrap: word-wrap; }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                    // ======== CHAT: the conversation scrolls between the orb and the bar, newest at the bottom
-                    csv := ScrollView {
-                        visible: ct > 0;
-                        opacity: ct;
-                        x: 0;
-                        y: 192px + 40px * (1 - ct);
-                        width: parent.width;
-                        height: Math.max(0px, chat-bar-y - 12px - 192px - bar.extra * ct);
-                        content-width: self.visible-width;
-                        content-height: Math.max(self.visible-height, chat-col.preferred-height);
-                        chat-col := VerticalLayout {
-                            x: chat-x;
-                            width: chat-w;
-                            height: Math.max(csv.visible-height, self.preferred-height); // short chats sit at the bottom, by the bar
-                            padding-bottom: 8px;
-                            spacing: 10px;
-                            alignment: end;
-                            if chat-msgs.length == 0: VerticalLayout {
-                                height: csv.visible-height - 8px;
-                                alignment: center;
-                                spacing: 10px;
-                                Text { text: "What are we working on?"; color: Theme.ink; font-size: Theme.t-page; font-weight: 750; horizontal-alignment: center; wrap: word-wrap; }
-                                Text { text: "Ask anything, or start from your projects. Press the Copilot key to talk."; color: Theme.soft; horizontal-alignment: center; wrap: word-wrap; }
-                                Rectangle { height: 8px; }
-                                HorizontalLayout {
+                                if wide: VerticalLayout {
+                                    width: aside;
+                                    padding-top: 36px; // under the menu button
                                     alignment: center;
-                                    spacing: 8px;
-                                    Btn { text: "What should I do next?"; icon: Icons.spark; clicked => { root.submit("What should I do next?"); } }
-                                    Btn { text: "Plan my day"; icon: Icons.calendar; clicked => { root.submit("Plan my day"); } }
+                                    spacing: 14px;
+                                    Gauge { title: "System"; kind: "system"; stats: root.stats; }
+                                    if wx.has && screen-total != "": Gauge { title: "Screen time"; kind: "screen"; note: screen-total; stats: screen-apps; }
                                 }
                             }
-                            for m in chat-msgs: Bubble { text: m.text; user: m.user; blocks: m.blocks; meta: m.meta; copy(t) => { root.copy-text(t); } link(u) => { root.open-link(u); } speak(t) => { root.read-aloud(t); } }
-                        }
-                    }
-                    if ct > 0 && chat-active: HorizontalLayout {
-                        z: 10; // above the orb, whose touch area overlaps this row and took its clicks
-                        opacity: ct;
-                        x: chat-x;
-                        y: 148px;
-                        width: chat-w;
-                        height: 32px;
-                        alignment: end;
-                        spacing: 6px;
-                        cw-btn := Btn { text: chat-agent-label; icon: Icons.chevron; quiet: true; tip: "Continue this chat with another agent"; clicked => { cw-pop.show(); } }
-                        Btn { text: "Open in terminal"; icon: Icons.terminal; quiet: true; tip: "Continue this chat as a full session"; clicked => { root.chat-in-terminal(); } }
-                        Btn { text: "New chat"; icon: Icons.plus; quiet: true; clicked => { root.new-chat(); } }
-                        Btn { text: "Make it a project"; quiet: true; clicked => { root.make-project(); } }
-                        cw-pop := PopupWindow {
-                            x: cw-btn.x;
-                            y: cw-btn.height + 4px;
-                            width: 210px;
-                            Rectangle {
-                                background: Theme.solid;
-                                border-radius: 12px;
-                                border-width: 1px;
-                                border-color: Theme.hair;
+                            if chips.length > 0: HorizontalLayout {
+                                spacing: 10px;
+                                for c[i] in chips: ChipView {
+                                    visible: i < (wide ? 4 : two ? 3 : 2);
+                                    c: c;
+                                    width: self.visible ? (desk.width - 2 * pad - ((wide ? 4 : two ? 3 : 2) - 1) * 10px) / Math.min(chips.length, wide ? 4 : two ? 3 : 2) : 0px;
+                                    clicked => { root.resume-chip(c.idx, c.id); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
                                 VerticalLayout {
-                                    padding: 5px;
-                                    for name[k] in chat-agent-names: Rectangle {
-                                        height: 32px;
-                                        border-radius: 7px;
-                                        background: cwa.has-hover ? Theme.accent.with-alpha(0.22) : transparent;
-                                        cwa := TouchArea { clicked => { root.chat-switch(k); } }
-                                        HorizontalLayout {
-                                            padding-left: 10px;
-                                            spacing: 9px;
-                                            Rectangle { y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 4.5px; background: chat-agent-colors[k]; }
-                                            Text { text: name; color: Theme.ink; vertical-alignment: center; }
-                                        }
-                                    }
+                                    width: two && cards-b.length > 0 ? (desk.width - 2 * pad - 14px) / 2 : desk.width - 2 * pad;
+                                    alignment: start;
+                                    spacing: 14px;
+                                    Cards { cards: cards-a; act(k) => { root.entry-line(k); } other(k) => { root.entry-other(k); } ticked(k) => { root.entry-tick(k); } }
+                                    if !two && cards-b.length > 0: Cards { cards: cards-b; act(k) => { root.entry-line(k); } other(k) => { root.entry-other(k); } ticked(k) => { root.entry-tick(k); } }
+                                }
+                                if two && cards-b.length > 0: Cards { width: (desk.width - 2 * pad - 14px) / 2; cards: cards-b; act(k) => { root.entry-line(k); } other(k) => { root.entry-other(k); } ticked(k) => { root.entry-tick(k); } }
+                            }
+                            if !wide: HorizontalLayout {
+                                spacing: 14px;
+                                if wx.has: WeatherCard { w: wx; horizontal-stretch: 1; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 14px;
+                                    Gauge { title: "System"; kind: "system"; stats: root.stats; }
+                                    if screen-total != "": Gauge { title: "Screen time"; kind: "screen"; note: screen-total; stats: screen-apps; }
                                 }
                             }
                         }
+                        if before != "": Btn { x: pad - 8px; y: 0; text: before; icon: Icons.back; quiet: true; tip: "Open " + before; clicked => { root.page-back(); } }
+                        if page-menu.length > 0: Btn { x: parent.width - self.width - 12px; y: 0; icon: Icons.more; quiet: true; tip: "More for this page"; clicked => { menu-items = page-menu; menu-at("page", self.ax, self.ay + 34px); } }
                     }
 
-                    // The top strip fades in as the desk scrolls away; a frozen title names where you are.
-                    if dock > 0 && ct < 1: Rectangle {
-                        y: 0;
-                        height: 72px;
-                        background: Theme.solid;
-                        opacity: dock * (1 - ct);
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.hair; }
-                        Text {
-                            x: 24px;
-                            width: 180px;
-                            height: parent.height;
-                            text: here;
-                            color: Theme.ink;
-                            font-size: Theme.t-title;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                    // One search bar: centred on the desk, it slides up into the top strip as the desk scrolls
-                    // away (and stays there on every other page).
-                    bar := Rectangle {
-                        property <length> hx: input-slot.absolute-position.x - stage.absolute-position.x;
-                        property <length> hy: input-slot.absolute-position.y - stage.absolute-position.y;
-                        property <length> tx: 24px + 180px + 12px;
-                        property <float> d: dock * (1 - ct);
-                        property <length> h0: 54px - 10px * d; // one line
-                        property <length> lh: one-line.preferred-height;
-                        // Shift+Enter adds lines, up to 6: in the chat the bar grows upward from the bottom; on the desk
-                        // and docked at the top it grows downward (the desk makes room for it)
-                        property <length> extra: Math.max(0px, Math.min(search.preferred-height, 6 * lh) - lh);
-                        x: (hx + (tx - hx) * dock) * (1 - ct) + chat-x * ct;
-                        y: (hy + (14px - hy) * dock) * (1 - ct) + chat-bar-y * ct - extra * ct;
-                        width: ((input-slot.width - 64px) + (stage.width - tx - 24px - 44px - 10px - (input-slot.width - 64px)) * dock) * (1 - ct) + (chat-w - 64px) * ct;
-                        height: h0 + extra;
-                        border-radius: h0 / 2 - (h0 / 2 - 11px) * d;
-                        one-line := Text { visible: false; text: "Xg"; font-size: Theme.t-lead; }
-                        background: Theme.field;
-                        // a soft accent while the speech model loads, a thin red line once it listens
-                        border-width: 1px;
-                        border-color: getting-ready ? Theme.accent.with-alpha(0.35 + 0.25 * pulse) : listening ? #ff453a.with-alpha(0.7) : search.has-focus ? Theme.accent : Theme.hair;
-                        drop-shadow-blur: 18px * (1 - d);
-                        drop-shadow-offset-y: 4px;
-                        drop-shadow-color: Theme.shadow;
-                        animate border-color { duration: 260ms; }
-                        // a light running along the bottom edge while it loads
-                        if getting-ready: Rectangle {
-                            x: parent.border-radius;
-                            y: parent.height - 2px;
-                            width: parent.width - 2 * parent.border-radius;
-                            height: 2px;
-                            clip: true;
-                            Rectangle {
-                                width: parent.width * 0.35;
-                                x: (Math.mod(animation-tick() / 1ms, 1400) / 1400 * 1.35 - 0.35) * parent.width;
-                                background: @linear-gradient(90deg, Theme.accent.with-alpha(0) 0%, Theme.accent.with-alpha(0.55) 50%, Theme.accent.with-alpha(0) 100%);
-                            }
-                        }
-                        HorizontalLayout {
-                            padding-left: 14px + 6px * (1 - d);
-                            padding-right: 8px;
-                            spacing: 8px;
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                search := TextInput {
-                                    y: (bar.h0 - bar.lh) / 2;
-                                    width: parent.width;
-                                    height: parent.height - 2 * self.y;
-                                    vertical-alignment: top;
-                                    text <=> root.query;
-                                    color: Theme.ink;
-                                    font-size: Theme.t-lead;
-                                    single-line: false;
-                                    wrap: word-wrap;
-                                    selection-background-color: Theme.accent.with-alpha(0.35);
-                                    accessible-label: "Search or ask";
-                                    edited => { root.sel = -1; root.query-changed(self.text); }
-                                }
-                                if query == "": Text {
-                                    x: 0;
-                                    y: (bar.h0 - bar.lh) / 2;
-                                    height: bar.lh;
-                                    text: listening ? (listen-ready ? "Listening" : "") : mode == "chat" ? (chat-active ? "Reply…" : "Talk to me") : dock < 0.5 ? "Ask anything" : "Search or ask";
-                                    color: listening ? #ff453a : Theme.faint;
-                                    font-size: Theme.t-lead;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                            }
-                            Btn { y: parent.height - (bar.h0 + self.height) / 2; icon: Icons.send; primary: query != ""; quiet: query == ""; tip: "Send"; clicked => { root.submit(query); } }
-                        }
-                    }
-                    // The mic: a round button right of the bar. While the desk scrolls away it rides up with the
-                    // bar and the shrinking orb lands on it, so the orb becomes the mic. Red while listening.
-                    if dock < 0.97 || ct > 0: Rectangle {
-                        property <length> hx: input-slot.absolute-position.x - stage.absolute-position.x + input-slot.width - 54px;
-                        property <length> hy: input-slot.absolute-position.y - stage.absolute-position.y;
-                        property <length> tx: stage.width - 24px - 44px;
-                        property <float> d: dock * (1 - ct);
-                        x: (hx + (tx - hx) * dock) * (1 - ct) + (chat-x + chat-w - 54px) * ct;
-                        y: (hy + (14px - hy) * dock) * (1 - ct) + chat-bar-y * ct;
-                        width: 54px - 10px * d;
-                        height: self.width;
-                        border-radius: self.width / 2;
-                        background: listening && !getting-ready ? #ff453a : mic-ta.has-hover ? Theme.panel-hi : Theme.field;
-                        animate background { duration: 260ms; }
-                        border-width: listening && !getting-ready ? 0 : 1px;
-                        border-color: Theme.hair;
-                        drop-shadow-blur: 18px * (1 - d);
-                        drop-shadow-offset-y: 4px;
-                        drop-shadow-color: Theme.shadow;
-                        opacity: 1 - Math.max(0, d - 0.6) / 0.37;
-                        accessible-role: button;
-                        accessible-label: listening ? "Stop listening" : "Talk";
-                        accessible-action-default => { root.mic(); }
-                        mic-ta := TouchArea { mouse-cursor: pointer; clicked => { root.mic(); } }
-                        if !waiting: Icon { d: Icons.mic; size: 20px; weight: 1.8px; color: listening ? #ffffff : Theme.ink; }
-                        // three dots that rise in turn: the usual sign that something is on its way
-                        if waiting: HorizontalLayout {
+                    // ======== a side chat, an earlier day
+                    if page == "chat": HorizontalLayout {
+                        height: 48px;
+                        VerticalLayout {
+                            width: mw;
+                            padding-right: tight ? 2px : 8px;
                             alignment: center;
-                            spacing: 4px;
-                            for i in 3: Rectangle {
-                                property <float> wave: (1 + Math.sin((animation-tick() / 1ms * 0.008 - i * 0.9) * 1rad)) / 2;
-                                y: (parent.height - self.height) / 2 - 3px * wave;
-                                width: 5px;
-                                height: 5px;
-                                border-radius: 2.5px;
-                                background: Theme.accent-text.with-alpha(0.45 + 0.55 * wave);
-                            }
+                            if before != "": HorizontalLayout { alignment: end; Btn { text: before; icon: Icons.back; quiet: true; tip: "Open " + before; clicked => { root.page-back(); } } }
                         }
-                    }
-                    // assistant replies on other pages: a card under the bar
-                    if reply-open && page != "home" && !chatting: Panel {
-                        x: 24px;
-                        y: 82px;
-                        width: Math.min(parent.width - 48px, 640px);
-                        height: Math.min(reply-col.preferred-height, parent.height - 82px - 24px); // long replies scroll inside
-                        background: Theme.solid; // opaque: the page underneath must not show through the text
-                        reply-sv := ScrollView {
-                            width: parent.width;
-                            height: parent.height;
-                            content-width: self.visible-width;
-                            content-height: reply-col.preferred-height;
-                            changed content-height => { self.content-y = Math.min(0px, self.visible-height - self.content-height); } // newest at the bottom
-                            reply-col := VerticalLayout {
-                                width: reply-sv.visible-width;
-                                padding: 12px;
-                                padding-left: 16px;
-                                padding-right: 44px;
+                        Rectangle { width: tight ? 14px : 26px; }
+                        H1 { text: heading; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                padding-right: 12px;
                                 spacing: 6px;
-                                for m in msgs: Bubble { text: m.text; user: m.user; blocks: m.blocks; meta: m.meta; copy(t) => { root.copy-text(t); } link(u) => { root.open-link(u); } speak(t) => { root.read-aloud(t); } }
+                                if elsewhere: Btn { text: "Today"; clicked => { root.go("today"); } }
+                                if page-menu.length > 0: dots := Btn { icon: Icons.more; quiet: true; tip: "More for this page"; clicked => { menu-items = page-menu; menu-at("page", self.ax, self.ay + 34px); } }
                             }
                         }
-                        Btn { x: parent.width - self.width - 6px; y: 6px; icon: Icons.close; quiet: true; tip: "Close"; clicked => { reply-open = false; } }
                     }
+                    if page == "chat": Rectangle { height: 8px; }
+                    if page == "chat" && entries.length == 0: Entries { mw: mw; cw: cw; narrow: tight; lead: 0px; Text { text: "Ask something here to keep it apart from today's page."; color: Theme.soft; wrap: word-wrap; } }
 
-                    // the orb: full size in the desk, morphing into a docked button as the desk scrolls away
-                    orb-el := Orb {
-                        property <length> big: 420px;
-                        property <length> small: 44px;
-                        property <length> hx: orb-slot.absolute-position.x - stage.absolute-position.x + (orb-slot.width - big) / 2;
-                        property <length> hy: orb-slot.absolute-position.y - stage.absolute-position.y;
-                        property <length> dx: stage.width - small - 24px; // lands on the mic button
-                        property <length> dy: 14px;
-                        width: (big + (small - big) * dock) * (1 - ct) + 130px * ct; // smaller on the chat screen, with room below for the buttons
-                        height: self.width;
-                        x: (hx + (dx - hx) * dock) * (1 - ct) + (stage.width - 130px) / 2 * ct;
-                        y: (hy + (dy - hy) * dock) * (1 - ct);
-                        frame: orb-frame;
-                        t: dock * (1 - ct);
-                        listening: listening;
-                        clicked => { root.summon(); }
+                    // ======== ALL PROJECTS
+                    if page == "list": HorizontalLayout {
+                        height: 48px;
+                        Rectangle { width: mw + (tight ? 14px : 26px); }
+                        H1 { text: "All projects"; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; padding-right: 20px; HorizontalLayout { Btn { text: "New project"; clicked => { root.new-project(); } } } }
                     }
-                }
-            }
-        }
-    }
-
-    // ---- project context menu
-    menu := PopupWindow {
-        x: Math.min(menu-x, root.width - 210px);
-        y: Math.min(menu-y, root.height - 330px);
-        width: 200px;
-        Rectangle {
-            background: Theme.solid;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.hair;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: rgba(0, 0, 0, 0.30);
-            VerticalLayout {
-                padding: 5px;
-                for it[k] in ["New session", "Continue last session", "Details", "Open in editor", "Terminal", "Files", "GitHub", "Copy path", menu-item.pinned ? "Unpin" : "Pin to top", "Hide project"]: Rectangle {
-                    property <bool> off: k == 1 && !menu-has-sessions;
-                    height: 30px;
-                    border-radius: 7px;
-                    background: mta.has-hover && !off ? Theme.accent.with-alpha(0.22) : transparent;
-                    mta := TouchArea {
-                        clicked => {
-                            if k == 0 { root.open(menu-idx); }
-                            if k == 1 && !off { root.continue-project(menu-idx); }
-                            if k == 2 { root.show-project(menu-idx); }
-                            if k == 3 { root.tool("editor", menu-idx); }
-                            if k == 4 { root.tool("terminal", menu-idx); }
-                            if k == 5 { root.tool("files", menu-idx); }
-                            if k == 6 { root.tool("github", menu-idx); }
-                            if k == 7 { root.tool("copy", menu-idx); }
-                            if k == 8 { root.tool("pin", menu-idx); }
-                            if k == 9 { root.tool("hide", menu-idx); }
+                    if page == "list": Entries {
+                        mw: mw; cw: cw; narrow: tight;
+                        VerticalLayout {
+                            spacing: 10px;
+                            fin := Input {
+                                property <int> want: want-filter;
+                                changed want => { self.focus(); }
+                                init => { self.focus(); }
+                                text <=> filter;
+                                placeholder: "Find a project";
+                                edited => { root.list-changed(); }
+                                accepted => { if projects.length > 0 { root.show-project(projects[0].idx); } }
+                            }
+                            if tabs.length > 2: FlexboxLayout {
+                                flex-wrap: wrap;
+                                spacing-horizontal: 4px;
+                                spacing-vertical: 4px;
+                                for t[i] in tabs: Tab { text: t; on: i == tab; clicked => { tab = i; root.list-changed(); } }
+                            }
                         }
                     }
-                    Text { x: 10px; text: it; color: off ? Theme.faint : Theme.ink; font-size: Theme.t-body; vertical-alignment: center; height: parent.height; }
-                    if k == 2 || k == 7: Rectangle { y: parent.height + 2px; height: 1px; x: 8px; width: parent.width - 16px; background: Theme.hair; }
-                }
-            }
-        }
-    }
+                    if page == "list" && projects.length == 0: Entries {
+                        mw: mw; cw: cw; narrow: tight; lead: 0px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            Text { text: !loaded ? "Looking for your projects" : filter != "" ? "No project matches “" + filter + "”." : "No projects yet. Add the folder they live in, or start a new one."; color: Theme.soft; wrap: word-wrap; }
+                            if loaded && filter == "": HorizontalLayout { alignment: start; Btn { text: "Add a folder"; clicked => { root.go("settings"); } } }
+                        }
+                    }
+                    if page == "list": VerticalLayout {
+                        for p in projects: ProjRow { p: p; mw: mw; cw: cw; narrow: tight; open => { root.show-project(p.idx); } start => { root.start-project(p.idx); } menu(x, y) => { project-menu(p, x, y); } }
+                    }
 
-    // ---- new project
-    if new-open: Rectangle {
-        background: rgba(0, 0, 0, 0.45);
-        TouchArea { }
-        // Esc from any field closes the dialog
-        FocusScope {
-            key-pressed(e) => {
-                if e.text == Key.Escape { new-open = false; return accept; }
-                reject
-            }
-            Rectangle {
-                width: Math.min(520px, root.width - 40px);
-                height: np.preferred-height;
-                background: Theme.solid;
-                border-radius: 16px;
-                border-width: 1px;
-                border-color: Theme.hair;
-                drop-shadow-blur: 30px;
-                drop-shadow-color: rgba(0, 0, 0, 0.35);
-                np := VerticalLayout {
-                    padding: 22px;
-                    spacing: 8px;
-                    Text { text: new-from-chat ? "Make it a project" : "New project"; color: Theme.ink; font-size: Theme.t-title; font-weight: 700; }
-                    Field { text: "Name"; }
-                    LineEdit { text <=> new-name; placeholder-text: new-from-chat ? "my-new-project" : "my-new-project, or a GitHub URL to clone"; accepted => { root.create-project(new-name, new-location, new-prompt); } init => { self.focus(); } }
-                    Field { text: "Location"; }
-                    LineEdit { text <=> new-location; }
-                    if !new-from-chat: Field { text: "What to build (optional)"; }
-                    if !new-from-chat: LineEdit { text <=> new-prompt; placeholder-text: "A Flutter app that …"; }
-                    if new-from-chat: Text { text: "The chat moves into the new folder and continues there in the terminal."; color: Theme.soft; wrap: word-wrap; }
-                    if new-error != "": Text { text: new-error; color: Theme.warm; wrap: word-wrap; }
-                    HorizontalLayout {
-                        padding-top: 8px;
-                        spacing: 8px;
-                        alignment: end;
-                        Btn { text: "Cancel"; clicked => { new-open = false; } }
-                        Btn { text: "Create"; primary: true; clicked => { root.create-project(new-name, new-location, new-prompt); } }
+                    // ======== PROJECT
+                    if page == "project": HorizontalLayout {
+                        height: 48px;
+                        VerticalLayout { width: mw; padding-right: tight ? 2px : 8px; alignment: center; HorizontalLayout { alignment: end; Btn { text: "Projects"; icon: Icons.back; quiet: true; clicked => { root.go("list"); } } } }
+                        Rectangle { width: tight ? 14px : 26px; }
+                        VerticalLayout { alignment: center; padding-right: 12px; TileView { t: proj.tile; size: 34px; } }
+                        H1 { text: proj.name; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; padding-right: 12px; HorizontalLayout { Btn { icon: Icons.more; quiet: true; tip: "More for " + proj.name; clicked => { project-menu(proj, self.ax, self.ay + 34px); } } } }
+                    }
+                    if page == "project": Entries {
+                        mw: mw; cw: cw; narrow: tight; lead: 0px;
+                        label: proj.when;
+                        VerticalLayout {
+                            spacing: 14px;
+                            if proj-desc != "": Text { width: Math.min(cw, 720px); text: proj-desc; color: Theme.nav; wrap: word-wrap; }
+                            FlexboxLayout {
+                                flex-wrap: wrap; // a narrow window puts the rest of the buttons on a second line
+                                spacing-horizontal: 8px;
+                                spacing-vertical: 8px;
+                                if proj.state != "" || proj.used: Btn { text: proj.state != "" ? "Go to its terminal" : "Continue"; primary: true; clicked => { root.start-project(proj.idx); } }
+                                Btn { text: "New session"; primary: proj.state == "" && !proj.used; clicked => { root.new-session(proj.idx); } }
+                                for a[i] in proj-actions: Btn { text: "Run " + a; clicked => { root.run-action(i); } }
+                                Btn { text: "Editor"; quiet: true; clicked => { root.tool("editor", proj.idx); } }
+                                Btn { text: "Terminal"; quiet: true; clicked => { root.tool("terminal", proj.idx); } }
+                                Btn { text: "Files"; quiet: true; clicked => { root.tool("files", proj.idx); } }
+                                if proj-github: Btn { text: "GitHub"; quiet: true; clicked => { root.tool("github", proj.idx); } }
+                                if proj-notes: Btn { text: "Notes"; quiet: true; clicked => { root.tool("notes", proj.idx); } }
+                            }
+                        }
+                    }
+                    if page == "project" && proj-restore: Entries {
+                        mw: mw; cw: cw; narrow: tight; label: "Not set up"; tone: "need";
+                        LineRow { narrow: tight; l: { key: 0, text: "REINSTALL.md lists parts that were removed. Running it may fail until they are back.", sub: "", act: "Set it up", other: "", primary: false, tick: false, done: false }; act => { root.restore-project(); } }
+                    }
+                    if page == "project": VerticalLayout {
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        for f in proj-health: HorizontalLayout {
+                            MarginText { width: mw - (tight ? 12px : 20px); height: 29px; text: f.title; tone: f.warn ? "need" : ""; vertical-alignment: center; }
+                            Rectangle { width: tight ? 26px : 46px; }
+                            Text { height: 29px; text: f.value; color: Theme.ink; vertical-alignment: center; }
+                            Rectangle { width: 12px; }
+                            Text { height: 29px; text: f.sub; color: Theme.soft; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Rectangle { width: 16px; }
+                        }
+                    }
+                    if page == "project" && proj-links.length > 0: Entries {
+                        mw: mw; cw: cw; narrow: tight; label: "Open";
+                        for l in proj-links: LineRow { l: l; narrow: tight; act => { root.open-url(l.key); } }
+                    }
+                    if page == "project" && (proj-todos.length > 0 || proj-can-add): Entries {
+                        mw: mw; cw: cw; narrow: tight; label: "To do";
+                        for t[i] in proj-todos: LineRow { narrow: tight; l: { key: i, text: t, sub: "", act: "", other: "", primary: false, tick: true, done: false }; ticked => { root.tick-todo(i); } }
+                        if proj-todo-more > 0: Note { height: 28px; text: proj-todo-more + " more in the roadmap note"; vertical-alignment: center; }
+                        if proj-can-add: HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle { width: 18px; Icon { d: Icons.plus; color: Theme.soft; } }
+                            tin := Input { bare: true; height: 38px; placeholder: "Add a to-do"; accepted(t) => { if t.character-count > 0 { root.add-todo(t); tin.text = ""; } } }
+                        }
+                    }
+                    if page == "project": sess := Entries {
+                        property <bool> all;
+                        mw: mw; cw: cw; narrow: tight; label: "Sessions";
+                        if proj-loading: Text { height: 34px; text: "Looking for sessions"; color: Theme.soft; vertical-alignment: center; }
+                        if !proj-loading && proj-sessions.length == 0: Text { height: 34px; text: "No sessions yet. Say below what to do, and the first one starts."; color: Theme.soft; vertical-alignment: center; overflow: elide; }
+                        for s[i] in proj-sessions: Rectangle {
+                            visible: all || i < 6;
+                            height: all || i < 6 ? 34px : 0px;
+                            property <bool> hot: sta.has-hover || sfs.has-focus;
+                            accessible-role: button;
+                            accessible-label: "Resume: " + s.title;
+                            accessible-action-default => { root.resume(s.id); }
+                            Rectangle { x: -10px; width: parent.width + 20px; border-radius: 5px; background: hot ? Theme.btn.with-alpha(0.6) : transparent; }
+                            sfs := FocusScope {
+                                enabled: all || i < 6;
+                                focus-on-click: false;
+                                key-pressed(e) => {
+                                    if e.text == Key.Return || e.text == " " { root.resume(s.id); return accept; }
+                                    reject
+                                }
+                            }
+                            sta := TouchArea { mouse-cursor: pointer; clicked => { root.resume(s.id); } }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                Text { text: s.title; color: Theme.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: hot ? "Resume" : s.when; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; horizontal-alignment: right; min-width: 74px; }
+                            }
+                        }
+                        if !all && proj-sessions.length > 6: HorizontalLayout { alignment: start; padding-top: 6px; Btn { text: "Show all " + proj-sessions.length; clicked => { all = true; } } }
+                    }
+                    if page == "project": VerticalLayout {
+                        for e in proj-runs: EntryView { e: e; mw: mw; cw: cw; narrow: tight; act => { root.entry-act(e.key); } }
+                    }
+
+                    // ======== the lines of the day; on a project's page, what was just asked there
+                    if talks: VerticalLayout {
+                        for e in entries: EntryView {
+                            e: e; mw: mw; cw: cw; narrow: tight;
+                            act => { root.entry-act(e.key); }
+                            line(k) => { root.entry-line(k); }
+                            other(k) => { root.entry-other(k); }
+                            ticked(k) => { root.entry-tick(k); }
+                            copy(t) => { root.copy-text(t); }
+                            link(u) => { root.open-link(u); }
+                            speak(t) => { root.read-aloud(t); }
+                        }
+                    }
+
+                    // ======== ACTIVITY
+                    if page == "activity": HorizontalLayout { height: 48px; Rectangle { width: mw + (tight ? 14px : 26px); } H1 { text: "Activity"; vertical-alignment: center; horizontal-stretch: 1; } }
+                    if page == "activity" && !act-loaded: Entries { mw: mw; cw: cw; narrow: tight; lead: 0px; Text { text: "Reading your session logs"; color: Theme.soft; } }
+                    if page == "activity" && act-loaded: VerticalLayout {
+                        padding-bottom: 10px;
+                        for f in act-facts: HorizontalLayout {
+                            MarginText { width: mw - (tight ? 12px : 20px); height: 29px; text: f.title; vertical-alignment: center; }
+                            Rectangle { width: tight ? 26px : 46px; }
+                            Text { height: 29px; text: f.value; color: Theme.ink; vertical-alignment: center; }
+                            Rectangle { width: 12px; }
+                            Text { height: 29px; text: f.sub; color: Theme.soft; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                    }
+                    if page == "activity" && act-loaded: Entries { mw: mw; cw: cw; narrow: tight; lead: 0px; label: "Prompts"; Heatmap { data: claude-heat; } }
+                    if page == "activity": Entries {
+                        mw: mw; cw: cw; narrow: tight; lead: 0px; label: "GitHub";
+                        if gh-note == "": Heatmap { data: gh-heat; tint: Theme.me; }
+                        if gh-note != "": Text { text: gh-note; color: Theme.soft; wrap: word-wrap; }
+                    }
+                    if page == "activity" && act-loaded: Entries { mw: mw; cw: cw; narrow: tight; lead: 0px; label: "Last 30 days"; Columns { bars: month-bars; idle: "Prompts a day"; } }
+                    if page == "activity" && act-loaded: Entries { mw: mw; cw: cw; narrow: tight; lead: 0px; label: "Hours"; Heatmap { data: punch; cols: 24; row-labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]; } }
+                    if page == "activity" && act-loaded: Entries { mw: mw; cw: cw; narrow: tight; lead: 4px; label: "Most used"; HBars { bars: top-bars; narrow: tight; clicked(i) => { root.show-project(i); } } }
+
+                    // ======== SETTINGS
+                    if page == "settings": HorizontalLayout { height: 48px; Rectangle { width: mw + (tight ? 14px : 26px); } H1 { text: "Settings"; vertical-alignment: center; horizontal-stretch: 1; } }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Apps"; lead: 5px;
+                        Setting { narrow: tight; label: "Coding agent"; Choice { label: "Coding agent"; model: agent-names; index: agent-index; selected(i) => { root.set-choice("agent", i); } } }
+                        Setting { narrow: tight; label: "Terminal"; Choice { label: "Terminal"; model: term-names; index: term-index; selected(i) => { root.set-choice("terminal", i); } } }
+                        Setting { narrow: tight; label: "Editor"; Choice { label: "Editor"; model: editor-names; index: editor-index; selected(i) => { root.set-choice("editor", i); } } }
+                        Setting { narrow: tight; label: "Browser"; Choice { label: "Browser"; model: browser-names; index: browser-index; selected(i) => { root.set-choice("browser", i); } } }
+                        Setting { narrow: tight; label: "File manager"; Choice { label: "File manager"; model: files-names; index: files-index; selected(i) => { root.set-choice("files", i); } } }
+                        Setting { narrow: tight; label: "Local model"; Input { text: local-model; label: "Local model"; placeholder: "Off, or an Ollama model, then Enter"; accepted(t) => { root.set-local-model(t); } } }
+                        Note { text: "A local model runs the agent on Ollama (localhost:11434) instead of the cloud."; }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "General"; lead: 5px;
+                        Switch { text: "Tell me when an agent finishes or needs me"; checked: notify-on; toggled(on) => { root.set-flag("notify", on); } }
+                        Switch { text: "Name agent terminals after their project"; checked: titles-on; toggled(on) => { root.set-flag("titles", on); } }
+                        Switch { text: "Show unread mail and events on Today (asks Claude Code)"; checked: mail-on; toggled(on) => { root.set-flag("mail", on); } }
+                        Switch { text: "Install new versions by itself"; checked: auto-update; toggled(on) => { root.set-flag("auto-update", on); } }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Look"; lead: 5px;
+                        Setting { narrow: tight; label: "Theme"; Choice { label: "Theme"; model: ["Same as the system", "Light", "Dark"]; index: theme-index; selected(i) => { root.set-choice("theme", i); } } }
+                        Setting { narrow: tight; label: "See-through"; Choice { label: "See-through"; model: ["Auto", "A lot", "A little", "Off"]; index: glass-index; selected(i) => { root.set-choice("glass", i); } } }
+                        Note { text: platform-note; }
+                        Rectangle { height: 8px; }
+                        Setting {
+                            narrow: tight;
+                            label: "Zoom";
+                            HorizontalLayout { alignment: start; spacing: 6px; Btn { text: "−"; tip: "Zoom out"; clicked => { root.zoom(-1); } } Text { width: 54px; text: zoom-label; color: Theme.ink; vertical-alignment: center; horizontal-alignment: center; } Btn { text: "+"; tip: "Zoom in"; clicked => { root.zoom(1); } } Btn { text: "Reset"; quiet: true; clicked => { root.zoom(0); } } }
+                        }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Voice and chat"; lead: 5px;
+                        Setting { narrow: tight; label: "Voice engine"; Choice { label: "Voice engine"; model: engine-names; index: engine-index; selected(i) => { root.set-choice("engine", i); } } }
+                        Setting { narrow: tight; label: "Voice"; Choice { label: "Voice"; enabled: voice-enabled; model: voice-names; index: voice-index; selected(i) => { root.set-choice("voice", i); } } }
+                        Setting { narrow: tight; label: "Speed"; Choice { label: "Speed"; model: speed-names; index: speed-index; selected(i) => { root.set-choice("speed", i); } } Btn { text: "Test"; tip: "Test the voice"; clicked => { root.test-voice(); } } }
+                        Setting { narrow: tight; label: "Answers from"; Choice { label: "Answers from"; model: chat-agent-names; index: chat-agent-index; selected(i) => { root.chat-switch(i); } } }
+                        Setting { narrow: tight; label: "Chat folder"; Input { text: chat-folder; label: "Chat folder"; placeholder: "~/Chats, or another folder, then Enter"; accepted(t) => { root.set-chat-dir(t); } } }
+                        Note { text: voice-note; }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Project folders"; lead: 0px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            Note { text: "Every folder inside these is a project. The group name is its tab on All projects."; }
+                            for d[i] in scan-dirs: HorizontalLayout {
+                                height: 34px;
+                                spacing: 12px;
+                                Text { text: d.path; color: Theme.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: d.collection; color: Theme.soft; vertical-alignment: center; overflow: elide; }
+                                Btn { icon: Icons.close; quiet: true; tip: "Remove " + d.path; clicked => { root.remove-scan(i); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                new-dir := Input { placeholder: "Folder path"; }
+                                new-coll := Input { placeholder: "Group"; horizontal-stretch: 0; width: tight ? 90px : 150px; }
+                                VerticalLayout { alignment: center; Btn { text: "Add"; clicked => { if root.add-scan(new-dir.text, new-coll.text) { new-dir.text = ""; new-coll.text = ""; } } } }
+                            }
+                        }
+                    }
+                    if page == "settings" && hidden.length > 0: Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Hidden"; lead: 5px;
+                        for h[i] in hidden: HorizontalLayout {
+                            height: 36px;
+                            spacing: 12px;
+                            Text { text: h; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            VerticalLayout { alignment: center; Btn { text: "Show"; tip: "Show " + h; clicked => { root.unhide(i); } } }
+                        }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Notes"; lead: 5px;
+                        VerticalLayout {
+                            spacing: 8px;
+                            Input { text: vault; label: "Notes vault"; placeholder: "An Obsidian vault, then Enter"; accepted(t) => { root.set-vault(t); } }
+                            Note { text: "Due dates, to-dos and descriptions come from it: one note per project, with path: in its frontmatter."; }
+                        }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Keys"; lead: 0px;
+                        for k in [
+                            { key: "Ctrl K", what: "Find a project, session or command" },
+                            { key: "Ctrl 1, 2, 3", what: "Today, All projects, Activity" },
+                            { key: "Alt 1 to 8", what: "A project from the sidebar's Recent" },
+                            { key: "Ctrl F or /", what: "To the page's own field" },
+                            { key: "Shift Enter", what: "A new line in what you ask" },
+                            { key: "In a call", what: "Space interrupts, M mutes, Esc ends it" },
+                            { key: "Ctrl B", what: "Show or hide the sidebar" },
+                            { key: "Ctrl + − 0", what: "Zoom" },
+                            { key: "Esc", what: "Stop, clear, go back to Today, close" },
+                        ]: HorizontalLayout {
+                            height: 27px;
+                            Text { width: tight ? 110px : 146px; text: k.key; color: Theme.ink; vertical-alignment: center; }
+                            Text { text: k.what; color: Theme.soft; vertical-alignment: center; overflow: elide; }
+                        }
+                        Rectangle { height: 8px; }
+                        Note { text: os-keys; }
+                    }
+                    if page == "settings": Entries {
+                        mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "About"; lead: 0px;
+                        VerticalLayout {
+                            spacing: 10px;
+                            Text { text: update-note; color: Theme.ink; wrap: word-wrap; }
+                            FlexboxLayout {
+                                flex-wrap: wrap;
+                                spacing-horizontal: 8px;
+                                spacing-vertical: 8px;
+                                Btn { text: "Check for updates"; clicked => { root.check-updates(); } }
+                                Btn { text: "Settings folder"; quiet: true; clicked => { root.open-config(); } }
+                                Btn { text: "Report a problem"; quiet: true; clicked => { root.report-issue(); } }
+                            }
+                        }
                     }
                 }
             }
+
+            // ======== the next line: ask, or say what to do
+            ask := Rectangle {
+                visible: talks;
+                property <length> lh: one-line.preferred-height;
+                property <length> box-h: 48px + Math.max(0px, Math.min(search.preferred-height, 6 * lh) - lh); // Shift+Enter adds lines, up to 6
+                y: parent.height - self.height;
+                height: box-h + 34px;
+                Rectangle { y: 0; height: 1px; background: Theme.hair; }
+                one-line := Text { visible: false; text: "Xg"; font-size: Theme.t-body; }
+                MarginText {
+                    x: 0;
+                    width: mw - (tight ? 12px : 20px);
+                    y: 16px + (48px - self.height) / 2;
+                    height: 23px;
+                    vertical-alignment: center;
+                    text: listening ? (listen-ready ? "Listening" : "Wait") : writing ? "Writing" : clock;
+                    tone: listening && listen-ready ? "need" : "";
+                }
+                Rectangle {
+                    x: mw + (tight ? 14px : 26px);
+                    y: 16px;
+                    width: Math.min(820px, parent.width - self.x - (tight ? 16px : 24px));
+                    height: box-h;
+                    border-radius: 7px;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: listening && listen-ready ? Theme.need : search.has-focus ? Theme.me : Theme.line;
+                    clip: true;
+                    // how loud it hears you
+                    if listening && listen-ready: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * Math.min(1, level); background: Theme.need; }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+                            search := TextInput {
+                                y: (48px - ask.lh) / 2;
+                                width: parent.width;
+                                height: parent.height - 2 * self.y;
+                                vertical-alignment: top;
+                                text <=> root.query;
+                                color: Theme.ink;
+                                font-size: Theme.t-body;
+                                single-line: false;
+                                wrap: word-wrap;
+                                selection-background-color: Theme.select;
+                                selection-foreground-color: Theme.ink;
+                                accessible-label: "Ask, or say what to do";
+                                edited => { root.query-changed(self.text); }
+                            }
+                            if query == "": Text {
+                                x: 0;
+                                y: search.y;
+                                height: ask.lh;
+                                width: parent.width;
+                                text: listening ? (listen-ready ? "Speak, then let go" : "Speak. The first words take a moment") : writing ? "Writing it down" : page == "project" ? "Ask about " + proj.name + ", or say what to do" : "Ask, or hold Talk and speak";
+                                color: Theme.soft;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            padding-bottom: 7px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                if speaking || voice-wait: Btn { text: speaking ? "Quiet" : "Speaking soon"; quiet: true; tip: "Stop reading aloud"; clicked => { root.hush(); } }
+                                // Send comes before the other two, so they stay where they are
+                                if query != "": Btn { height: 34px; text: "Send"; primary: true; clicked => { root.submit(query); } }
+                                Btn { height: 34px; text: tight ? "" : "Call"; icon: Icons.wave; quiet: true; tip: "Call: talk back and forth"; clicked => { root.call(); } }
+                                TalkBtn { on: listening; down => { root.mic-down(); } up => { root.mic-up(); } toggle => { root.mic(); } }
+                            }
+                        }
+                    }
+                }
+            }
+            // the orb listens too, where the desk's own is out of sight
+            if listening && talks && !orb-seen: Rectangle {
+                y: ask.y - self.height;
+                height: 230px;
+                background: @linear-gradient(180deg, Theme.solid.with-alpha(0) 0%, Theme.solid.with-alpha(0.94) 45%, Theme.solid 100%);
+                Orb { width: 220px; height: 220px; label: "Listening"; }
+            }
+            if toast != "" && !talks: Rectangle {
+                x: mw + (tight ? 14px : 26px);
+                y: parent.height - self.height - 18px;
+                width: Math.min(620px, parent.width - self.x - 18px);
+                height: tt.preferred-height + 22px;
+                border-radius: 6px;
+                background: Theme.solid;
+                border-width: 1px;
+                border-color: Theme.line;
+                accessible-role: text;
+                accessible-label: toast;
+                tt := Text { x: 14px; y: 11px; width: parent.width - 28px; text: toast; color: Theme.ink; wrap: word-wrap; }
+            }
+        }
+
+        // ======== the sidebar, beside the page or, where there is no room, over it
+        if peek: Rectangle { background: Theme.scrim; TouchArea { clicked => { peek = false; } } }
+        side := Rectangle {
+            visible: docked || peek;
+            x: 0;
+            width: Math.min(side-w, root.width - 60px);
+            height: parent.height;
+            background: peek ? Theme.solid : Theme.side;
+            TouchArea { }
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 20px;
+                padding-bottom: 14px;
+                spacing: 1px;
+                HorizontalLayout {
+                    height: 42px;
+                    padding-left: 12px;
+                    alignment: space-between;
+                    Text { y: 0; height: 26px; text: "Cove"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 600; vertical-alignment: center; }
+                    VerticalLayout { alignment: start; Btn { height: 28px; text: "Find"; quiet: true; tip: "Find anything, Ctrl K"; clicked => { peek = false; open-palette(); } } }
+                }
+                NavItem { icon: Icons.home; text: "Today"; on: page == "today"; clicked => { peek = false; root.go("today"); } }
+                NavItem { icon: Icons.grid; text: "All projects"; note: project-count > 0 ? project-count : ""; on: page == "list"; clicked => { peek = false; root.go("list"); } }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: mid.preferred-height;
+                    content-width: self.width;
+                    interactive: false;
+                    mid := VerticalLayout {
+                        width: parent.width;
+                        spacing: 1px;
+                        alignment: start;
+                        if open-work.length > 0: SideHead { text: "Open now"; }
+                        for r in open-work: NavItem { tile: r.tile; text: r.name; note: r.note; tone: r.tone; on: page == "project" && cur == r.idx; clicked => { peek = false; root.show-project(r.idx); } }
+                        if recent.length > 0: SideHead { text: "Recent"; }
+                        for r in recent: NavItem { tile: r.tile; text: r.name; note: r.note; on: page == "project" && cur == r.idx; clicked => { peek = false; root.show-project(r.idx); } }
+                        if chats.length > 0: SideHead { text: "Side chats"; }
+                        for c in chats: NavItem { text: c.title; note: c.when; on: page == "chat" && chat-id == c.id; has-menu: true; clicked => { peek = false; root.open-chat(c.id); } menu(x, y) => { chat-menu(c, x, y); } }
+                        if chats-more > 0 || chats-all: NavItem { text: chats-all ? "Show fewer" : chats-more + " older"; clicked => { root.toggle-chats(); } }
+                    }
+                }
+                if has-usage: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    accessible-role: text;
+                    accessible-label: usage-tip;
+                    HorizontalLayout { Note { text: "5 hours"; horizontal-stretch: 1; } Text { text: usage-five; color: usage-high ? Theme.need : Theme.nav; font-size: Theme.t-small; } }
+                    HorizontalLayout { Note { text: "This week"; horizontal-stretch: 1; } Text { text: usage-week; color: Theme.nav; font-size: Theme.t-small; } }
+                }
+                NavItem { icon: Icons.chart; text: "Activity"; on: page == "activity"; clicked => { peek = false; root.go("activity"); } }
+                ag := NavItem { icon: Icons.terminal; text: agent-label; hint: "Coding agent: " + agent-label; clicked => { menu-items = agent-names; menu-at("agent", 12px, self.absolute-position.y - agent-names.length * 33px - 10px); } }
+                NavItem { icon: Icons.sliders; text: "Settings"; on: page == "settings"; clicked => { peek = false; root.go("settings"); } }
+            }
+            // drag the edge to make it wider
+            if !peek: TouchArea {
+                x: parent.width - 4px;
+                width: 8px;
+                mouse-cursor: ew-resize;
+                moved => { side-w = Math.clamp(side-w + self.mouse-x - self.pressed-x, 180px, 420px); }
+                pointer-event(e) => { if e.kind == PointerEventKind.up { root.side-width(side-w); } }
+            }
         }
     }
 
-    // ---- chat menu
-    chat-pop := PopupWindow {
-        x: 12px;
-        y: Math.min(cm-y, root.height - 80px);
-        width: 180px;
+    // ======== a call: the orb and nothing to read
+    if in-call: Rectangle {
+        background: Theme.dark ? #111b18 : #eef4e9;
+        accessible-role: groupbox;
+        accessible-label: "Call with Cove";
+        TouchArea { }
+        cfs := FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.hang-up(); return accept; }
+                if e.text == " " { root.call-break(); return accept; }
+                if e.text == "m" { root.call-mute(); return accept; }
+                if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+                accept
+            }
+        }
+        Orb {
+            width: Math.min(560px, Math.min(root.width * 0.9, root.height - 190px));
+            height: self.width;
+            y: (parent.height - 110px - self.height) / 2;
+            opacity: call-muted ? 0.35 : 1;
+            animate opacity { duration: 200ms; }
+            label: speaking ? "Cove is speaking. Press to interrupt" : "Cove is listening";
+            clicked => { root.call-break(); }
+        }
+        if call-note != "": Text { y: parent.height - 156px; width: parent.width - 60px; text: call-note; color: Theme.soft; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout {
+            y: parent.height - 104px;
+            height: 62px;
+            alignment: center;
+            spacing: 22px;
+            RoundBtn { icon: call-muted ? Icons.mute : Icons.mic; on: call-muted; tip: call-muted ? "Unmute" : "Mute"; clicked => { root.call-mute(); } }
+            RoundBtn { icon: Icons.close; alert: true; tip: "End the call"; clicked => { root.hang-up(); } }
+        }
+    }
+
+    menu := PopupWindow {
+        x: Math.max(8px, Math.min(menu-x, root.width - 228px));
+        y: Math.max(8px, Math.min(menu-y, root.height - menu-items.length * 33px - 18px));
+        width: 220px;
+        height: menu-items.length * 33px + 10px;
         Rectangle {
             background: Theme.solid;
-            border-radius: 12px;
+            border-radius: 6px;
             border-width: 1px;
-            border-color: Theme.hair;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: rgba(0, 0, 0, 0.30);
+            border-color: Theme.line;
+            property <int> sel: -1; // the item the arrow keys are on
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow || e.text == Key.Tab { sel = Math.mod(sel + 1, menu-items.length); return accept; }
+                    if e.text == Key.UpArrow || e.text == Key.Backtab { sel = sel <= 0 ? menu-items.length - 1 : sel - 1; return accept; }
+                    if e.text == Key.Escape { menu.close(); return accept; }
+                    if (e.text == Key.Return || e.text == " ") && sel >= 0 { menu.close(); menu-pick(sel); return accept; }
+                    reject
+                }
+            }
             VerticalLayout {
                 padding: 5px;
-                for it[k] in ["Rename…", "Delete…"]: Rectangle {
-                    height: 30px;
-                    border-radius: 7px;
-                    background: cta.has-hover ? Theme.accent.with-alpha(0.22) : transparent;
+                for it[k] in menu-items: Rectangle {
+                    height: 33px;
+                    border-radius: 4px;
+                    background: mta.has-hover || k == sel ? Theme.btn-hot : transparent;
                     accessible-role: button;
                     accessible-label: it;
-                    accessible-action-default => { cm-name = cm-title; chat-dialog = k == 0 ? "rename" : "delete"; chat-pop.close(); }
-                    cta := TouchArea { clicked => { cm-name = cm-title; chat-dialog = k == 0 ? "rename" : "delete"; } }
-                    Text { x: 10px; text: it; color: k == 1 ? Theme.warm : Theme.ink; font-size: Theme.t-body; vertical-alignment: center; height: parent.height; }
-                }
-            }
-        }
-    }
-    if chat-dialog != "": Rectangle {
-        background: rgba(0, 0, 0, 0.45);
-        TouchArea { clicked => { chat-dialog = ""; } }
-        Rectangle {
-            width: Math.min(460px, root.width - 40px);
-            height: cd.preferred-height;
-            background: Theme.solid;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.hair;
-            TouchArea { }
-            cd := VerticalLayout {
-                padding: 22px;
-                spacing: 10px;
-                Text { text: chat-dialog == "rename" ? "Rename chat" : "Delete this chat?"; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; }
-                if chat-dialog == "rename": LineEdit {
-                    text <=> cm-name;
-                    init => { self.focus(); self.select-all(); }
-                    accepted(t) => { if t != cm-title && t.character-count > 0 { root.rename-chat(cm-id, t); } chat-dialog = ""; } // unchanged = the cut sidebar title: keep the real name
-                }
-                if chat-dialog == "delete": Text { text: "“" + cm-title + "” and its history are removed for good. This cannot be undone."; color: Theme.soft; wrap: word-wrap; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Btn { text: "Cancel"; clicked => { chat-dialog = ""; } }
-                    if chat-dialog == "rename": Btn { text: "Rename"; primary: true; clicked => { if cm-name != cm-title && cm-name.character-count > 0 { root.rename-chat(cm-id, cm-name); } chat-dialog = ""; } }
-                    if chat-dialog == "delete": Btn { text: "Delete"; primary: true; clicked => { root.chat-menu("delete", cm-id); chat-dialog = ""; } }
+                    accessible-action-default => { menu-pick(k); menu.close(); }
+                    mta := TouchArea { mouse-cursor: pointer; clicked => { menu-pick(k); } }
+                    Text { x: 10px; width: parent.width - 20px; height: parent.height; text: it; color: it == "Delete" ? Theme.need : Theme.ink; font-weight: menu-kind == "agent" && k == agent-index ? 600 : 400; vertical-alignment: center; overflow: elide; }
                 }
             }
         }
     }
 
-    // ---- notice (e.g. a Run action whose setup is missing)
-    if notice-open: Rectangle {
-        background: rgba(0, 0, 0, 0.45);
-        TouchArea { }
-        Rectangle {
-            width: Math.min(460px, root.width - 40px);
-            height: nl.preferred-height;
-            background: Theme.solid;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.hair;
-            nl := VerticalLayout {
-                padding: 22px;
-                spacing: 10px;
-                Text { text: notice-title; color: Theme.ink; font-size: Theme.t-lead; font-weight: 700; wrap: word-wrap; }
-                Text { text: notice-text; color: Theme.soft; wrap: word-wrap; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Btn { text: "Cancel"; clicked => { notice-open = false; } }
-                    Btn { text: notice-action; primary: true; clicked => { root.notice-go(); } }
-                }
-            }
+    if new-open: Dialog {
+        title: new-from-chat ? "Make it a project" : "New project";
+        w: 520px;
+        grab: false;
+        close => { new-open = false; }
+        Note { text: "Name"; }
+        nn := Input { text <=> new-name; label: "Name"; placeholder: new-from-chat ? "my-new-project" : "my-new-project, or a GitHub address to clone"; accepted => { root.create-project(new-name, new-location, new-prompt); } init => { self.focus(); } }
+        Note { text: "Folder it goes in"; }
+        Input { text <=> new-location; label: "Folder it goes in"; accepted => { root.create-project(new-name, new-location, new-prompt); } }
+        if !new-from-chat: Note { text: "What to build (you can leave this out)"; }
+        if !new-from-chat: Input { text <=> new-prompt; label: "What to build"; placeholder: "A Flutter app that …"; accepted => { root.create-project(new-name, new-location, new-prompt); } }
+        if new-from-chat: Note { text: "The chat moves into the new folder and goes on there in a terminal."; }
+        if new-error != "": Text { text: new-error; color: Theme.need; wrap: word-wrap; }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: end;
+            Btn { text: "Cancel"; quiet: true; clicked => { new-open = false; } }
+            Btn { text: "Create"; primary: true; clicked => { root.create-project(new-name, new-location, new-prompt); } }
+        }
+    }
+
+    if chat-dialog != "": Dialog {
+        title: chat-dialog == "rename" ? "Rename chat" : "Delete this chat?";
+        grab: chat-dialog == "delete";
+        close => { chat-dialog = ""; }
+        enter => { if chat-dialog == "delete" { root.delete-chat(cm-id); } chat-dialog = ""; }
+        if chat-dialog == "rename": Input {
+            text <=> cm-name;
+            label: "Name";
+            init => { self.focus(); self.select-all(); }
+            accepted(t) => { if t != cm-title && t.character-count > 0 { root.rename-chat(cm-id, t); } chat-dialog = ""; } // unchanged = the cut sidebar title: keep the real name
+        }
+        if chat-dialog == "delete": Text { text: "“" + cm-title + "” and what was said in it are removed for good."; color: Theme.nav; wrap: word-wrap; }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 8px;
+            alignment: end;
+            Btn { text: "Cancel"; quiet: true; clicked => { chat-dialog = ""; } }
+            if chat-dialog == "rename": Btn { text: "Rename"; primary: true; clicked => { if cm-name != cm-title && cm-name.character-count > 0 { root.rename-chat(cm-id, cm-name); } chat-dialog = ""; } }
+            if chat-dialog == "delete": Btn { text: "Delete"; alert: true; clicked => { root.delete-chat(cm-id); chat-dialog = ""; } }
+        }
+    }
+
+    if notice-open: Dialog {
+        title: notice-title;
+        close => { notice-open = false; }
+        enter => { root.notice-go(); }
+        Text { text: notice-text; color: Theme.nav; wrap: word-wrap; }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 8px;
+            alignment: end;
+            Btn { text: "Cancel"; quiet: true; clicked => { notice-open = false; } }
+            Btn { text: notice-action; primary: true; clicked => { root.notice-go(); } }
         }
     }
 
     // ---- Ctrl+K: one box for projects, actions, commands, past sessions and chats
     if pal-open: Rectangle {
-        background: rgba(0, 0, 0, Theme.dark ? 0.42 : 0.22);
-        TouchArea { clicked => { pal-open = false; focus-input(); } }
-        property <length> row-h: 48px;
+        background: Theme.scrim;
+        TouchArea { clicked => { pal-open = false; } }
+        property <length> row-h: 46px;
         property <length> list-h: Math.min(pal-rows.length * row-h, root.height * 0.62);
-        function close() { pal-open = false; focus-input(); }
         // keep the picked row in view
         function reveal() {
             if pal-sel * row-h < -pfl.content-y { pfl.content-y = -pal-sel * row-h; }
@@ -1808,74 +1259,43 @@ cont(n) => { root.continue-project(n); }
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: Math.max(24px, root.height * 0.12);
-            width: Math.min(620px, root.width - 32px);
+            width: Math.min(640px, root.width - 32px);
             height: pv.preferred-height;
             background: Theme.solid;
-            border-radius: 16px;
+            border-radius: 7px;
             border-width: 1px;
-            border-color: Theme.hair;
-            drop-shadow-blur: 40px;
-            drop-shadow-offset-y: 14px;
-            drop-shadow-color: rgba(0, 0, 0, Theme.dark ? 0.45 : 0.18);
+            border-color: Theme.line;
             clip: true;
             TouchArea { }
-            pfs := FocusScope {
+            FocusScope {
                 capture-key-pressed(e) => {
-                    if e.text == Key.Escape || (e.modifiers.control && e.text == "k") { close(); return accept; }
+                    if e.text == Key.Escape || (e.modifiers.control && e.text == "k") { pal-open = false; return accept; }
                     if e.text == Key.DownArrow { pal-sel = Math.min(pal-sel + 1, pal-rows.length - 1); reveal(); return accept; }
                     if e.text == Key.UpArrow { pal-sel = Math.max(pal-sel - 1, 0); reveal(); return accept; }
                     if e.text == Key.Return { if pal-rows.length > 0 { root.pal-run(pal-sel); } return accept; }
                     reject
                 }
                 pv := VerticalLayout {
-                    HorizontalLayout {
-                        height: 56px;
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        spacing: 12px;
-                        Icon { d: Icons.search; size: 18px; weight: 2px; color: Theme.soft; y: (parent.height - self.height) / 2; }
-                        Rectangle {
-                            pin := TextInput {
-                                width: parent.width;
-                                height: parent.height;
-                                vertical-alignment: center;
-                                text <=> pal-query;
-                                color: Theme.ink;
-                                font-size: Theme.t-lead + 2px;
-                                single-line: true;
-                                selection-background-color: Theme.accent.with-alpha(0.35);
-                                accessible-label: "Find a project, session or command";
-                                init => { self.focus(); }
-                                edited => { pal-sel = 0; pfl.content-y = 0; root.pal-changed(self.text); }
-                            }
-                            if pal-query == "": Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: "Find a project, a past session or a command";
-                                color: Theme.faint;
-                                font-size: Theme.t-lead + 2px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
+                    Rectangle {
+                        height: 54px;
+                        pin := TextInput {
+                            x: 20px;
+                            width: parent.width - 40px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text <=> pal-query;
+                            color: Theme.ink;
+                            font-size: Theme.t-lead;
+                            single-line: true;
+                            selection-background-color: Theme.select;
+                            selection-foreground-color: Theme.ink;
+                            accessible-label: "Find a project, session or command";
+                            init => { self.focus(); }
+                            edited => { pal-sel = 0; pfl.content-y = 0; root.pal-changed(self.text); }
                         }
-                        Rectangle {
-                            y: (parent.height - 22px) / 2;
-                            height: 22px;
-                            width: esc.preferred-width + 14px;
-                            border-radius: 6px;
-                            background: Theme.cell-empty;
-                            esc := Text { text: "Esc"; color: Theme.faint; font-size: 11px; font-weight: 650; }
-                        }
+                        if pal-query == "": Text { x: 20px; width: parent.width - 40px; height: parent.height; text: "Find a project, a past session or a command"; color: Theme.soft; font-size: Theme.t-lead; vertical-alignment: center; overflow: elide; }
                     }
                     Rectangle { height: 1px; background: Theme.hair; }
-                    if pal-rows.length == 0: Text {
-                        height: 64px;
-                        text: "Nothing matches “" + pal-query + "”.";
-                        color: Theme.soft;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
                     pfl := Flickable {
                         height: list-h;
                         content-height: pal-rows.length * row-h;
@@ -1883,51 +1303,24 @@ cont(n) => { root.continue-project(n); }
                             y: i * row-h;
                             height: row-h;
                             property <bool> on: i == pal-sel;
-                            background: on ? Theme.accent.with-alpha(Theme.dark ? 0.24 : 0.14) : transparent;
+                            background: on ? Theme.btn-hot : transparent;
                             accessible-role: button;
                             accessible-label: r.title + ", " + r.kind;
                             accessible-action-default => { root.pal-run(i); }
-                            rta := TouchArea {
+                            TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.pal-run(i); }
                                 moved => { pal-sel = i; }
                             }
-                            if on: Rectangle { x: 0; width: 3px; height: parent.height; background: Theme.accent; }
                             HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 18px;
+                                padding-left: 20px;
+                                padding-right: 20px;
                                 spacing: 12px;
-                                Rectangle {
-                                    width: 30px;
-                                    if r.has-item: Squircle { hue: r.item.hue; initials: r.item.initials; icon: r.item.icon; has-icon: r.item.has-icon; size: 30px; y: (parent.height - 30px) / 2; }
-                                    if !r.has-item: Rectangle {
-                                        y: (parent.height - 30px) / 2;
-                                        height: 30px;
-                                        border-radius: 8px;
-                                        background: on ? Theme.accent.with-alpha(0.22) : Theme.cell-empty;
-                                        Icon { d: Icons.named(r.icon); size: 15px; weight: 1.8px; color: on ? Theme.accent-text : Theme.soft; }
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 1px;
-                                    horizontal-stretch: 1;
-                                    Text { text: r.title; color: Theme.ink; font-size: Theme.t-body; font-weight: 600; overflow: elide; }
-                                    if r.sub != "": Text { text: r.sub; color: Theme.faint; font-size: Theme.t-small; overflow: elide; }
-                                }
-                                Text { text: on ? (r.kind == "Command" || r.kind == "Action" ? "Run" : r.kind == "Ask" ? "Send" : "Open") : r.kind; color: on ? Theme.accent-text : Theme.faint; font-size: Theme.t-small; font-weight: on ? 650 : 400; vertical-alignment: center; }
+                                Text { text: r.title; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+                                Text { text: r.sub; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: r.kind; color: Theme.soft; font-size: Theme.t-small; vertical-alignment: center; }
                             }
                         }
-                    }
-                    Rectangle { height: 1px; background: Theme.hair; }
-                    HorizontalLayout {
-                        height: 34px;
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        spacing: 16px;
-                        Text { text: "↑ ↓  move"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
-                        Text { text: "Enter  open"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
-                        Text { text: "Sessions search what you typed in them"; color: Theme.faint; font-size: 11px; vertical-alignment: center; horizontal-alignment: TextHorizontalAlignment.right; horizontal-stretch: 1; overflow: elide; }
                     }
                 }
             }

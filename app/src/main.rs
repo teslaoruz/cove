@@ -3,9 +3,11 @@
 
 mod activity;
 mod agents;
+mod assist;
 mod asr;
 mod update;
 mod chat;
+mod day;
 mod desk;
 mod find;
 mod health;
@@ -14,19 +16,23 @@ mod ipc;
 mod mic;
 mod notify;
 mod orb;
+mod page;
 mod launch;
 mod live;
 mod md;
 mod platform;
 mod router;
+mod say;
 mod scan;
 mod settings;
 mod speech;
+mod term;
+mod wins;
 
 use launch::Mode;
 use scan::Project;
 use settings::{ScanDir, Settings};
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,55 +46,97 @@ const GLASS: [&str; 4] = ["auto", "clear", "frosted", "solid"];
 
 struct State {
     s: Settings,
-    projects: Vec<Project>,
+    projects: Vec<Project>, // a project keeps its place for the whole run: pages and rows refer to it by index
+    order: Vec<usize>,      // the projects to show, in display order
+    scan_gen: u64,          // counts full scans, so a background one that started earlier is dropped
+    scan_at: std::time::Instant,
     colls: Vec<String>,
     vault_idx: Vec<(String, PathBuf)>,
     notes: HashMap<String, info::Notes>,
-    art: serde_json::Value,
-    images: HashMap<String, Option<Image>>,
     recent: Vec<scan::Session>,
-    days: HashMap<String, u32>,
-    agents: Vec<live::Agent>,
+    agents: Vec<live::Agent>, // of every tool, those that want an answer first
+    wins: wins::Wins,
+    wins_saved: std::time::Instant,
     status: Option<serde_json::Value>,
-    slots: Vec<usize>,
+    slots: Vec<usize>, // the sidebar's Recent, for Alt+1..8
     cur: Option<usize>,
     cur_actions: Vec<info::Action>,
-    last_page: String,
-    msgs: Vec<(String, bool, String)>, // (text, from the user, line above a reply: agent · model · time)
     notice: Option<Box<dyn Fn()>>,
     choices: HashMap<&'static str, Vec<(String, String)>>, // setting key -> [(value, label)]
     sys_dark: bool,
     roots: Arc<Mutex<Vec<String>>>,
-    act_started: bool, // the Activity page reads the logs once per run, on first visit
-    prompts: HashMap<String, u64>, // prompts per day, once the activity scan is in
+    act_at: Option<std::time::Instant>, // when the Activity charts last read the logs
     usage: Option<HashMap<String, (u64, u64)>>, // root -> (prompts, output tokens) over 90 days, once the activity scan is in
-    chat_sid: Option<String>, // the hub's own Claude Code chat, while one is open
     brief: Option<desk::Brief>,
     desk: Option<Desk>,
-    tween: slint::Timer, // eases the home scroll to a section
     mic: Option<mic::Mic>, // open only while listening
     speech: Option<speech::Speech>, // the piece of the reply being spoken
     clips: std::collections::VecDeque<speech::Clip>, // pieces synthesised and waiting their turn
-    voice_until: Option<std::time::Instant>, // Handy pastes the transcript shortly after listening stops
     stopped: Option<std::time::Instant>, // when listening last stopped (Handy may still be transcribing)
-    submit_timer: slint::Timer, // sends a pasted transcript once it stops changing
     key: Option<(std::time::Instant, bool)>, // listen key: last message and whether it is being held
     live: Option<asr::Live>, // live speech to text, while listening (Handy is the fallback)
-    live_sent: usize, // sentences heard so far that were already sent (or skipped as the hub's own voice)
     live_base: String, // what the box held when listening started
-    voice_msg: bool, // the next submit comes from speech
-    talking: bool, // the last message was spoken, so its reply is read aloud
-    chats_all: bool,
-    streaming: bool,  // the last message is a reply still being written
+    pressed: Option<std::time::Instant>, // the Talk button went down: letting go after a moment ends the talk
+    send_after: bool, // Enter while the last words are still being read: send once they are in
+    call: Option<Call>,
     voice_wait: bool, // a reply is about to be spoken: the voice is loading or the first piece is being made
-    carry: Option<String>, // a conversation handed over from another agent, sent with the next message // the sidebar lists every chat, not just the latest
-    sys: Option<(f32, u64, u64)>, // CPU %, memory used, memory total
+    chats_all: bool, // the sidebar lists every chat, not just the latest
+    conv: Conv,             // the conversation on hand: today's, or a side chat
+    parked: Option<Conv>,   // today's, while a side chat is on hand
+    gens: u64,
+    queue: Vec<(u64, String)>, // sent while that conversation's reply was still being written: goes out after it
+    unsent: HashMap<String, String>, // chat -> what was queued in it when another chat was on screen: back in the box there
+    running: HashMap<String, u64>, // side chats whose agent is answering now -> their gen
+    day: day::Day,          // today's page
+    kept: day::Day,         // as last written to disk
+    kept_at: std::time::Instant,
+    past: Option<day::Day>, // an earlier day, while it is on screen: to read, not to write
+    before: String,         // what the user said to the assistant the day before
+    proj_from: usize,       // a project's page shows messages from here on
+    acted: std::collections::HashSet<(String, usize)>, // suggestions already used: (reply, which)
+    rows: Vec<page::Row>,   // what the rows on today's desk do
+    cards: Vec<page::Card>, // today's desk as it is on screen
+    images: HashMap<String, Option<slint::Image>>, // project icons
+    art: serde_json::Value,
+    load: Option<(f32, u64, u64)>, // CPU %, memory used and in all
+    shown: Vec<page::E>,    // the entries on screen
+    model: std::rc::Rc<VecModel<Entry>>,
+    menu: Vec<String>,      // what the page menu's items do
+    tabs: Vec<String>,      // the collections behind the tabs of All projects
+    toast: slint::Timer,
     health: HashMap<String, Health>, // by project root
     remote: HashMap<String, (std::time::Instant, Result<health::Remote, String>)>, // GitHub, cached a few minutes
     pal_keys: Vec<String>, // what each Ctrl+K row does
+    links: Vec<String>,    // the addresses behind the project page's links
     proj_raw: Vec<String>, // the project page's to-dos as written in roadmap.md
     proj_roadmap: Option<PathBuf>,
     sizes: HashMap<String, (u64, bool)>, // project size on disk, and whether counting stopped early
+}
+
+/// A conversation with the assistant. Today's lasts the day and every request joins it; a side chat is its own.
+#[derive(Default)]
+struct Conv {
+    gen: u64, // a reply finds its conversation by this
+    msgs: Vec<day::Said>,
+    pending: Option<usize>,   // where in msgs the reply being written goes
+    sid: Option<String>,      // the agent's session
+    side: bool,
+    web: bool,                // it read web pages: its actions wait for a click
+    facts_at: Option<std::time::Instant>, // when it last got all of Cove's facts
+    carry: Option<String>,    // handed over from another agent, sent with the next message
+}
+
+/// A voice call: Cove listens, and says its answers aloud, until it is ended. Its conversation is a side chat.
+struct Call {
+    line: Option<Arc<chat::Line>>,
+    say: std::sync::mpsc::Sender<(u64, String)>,
+    owed: usize,                // pieces given to the voice and not back yet
+    muted: bool,
+    heard: asr::Heard,          // at the last look
+    since: std::time::Instant,  // when what is heard last changed
+    spoke: std::time::Instant,  // when Cove last spoke
+    sent: usize,                // sentences already sent
+    back: String,               // the page to go back to
 }
 
 /// A project's state outside its sessions: git, what runs from it, whether it needs setting up.
@@ -100,61 +148,15 @@ struct Health {
     restore: bool, // a REINSTALL.md lists what was removed
 }
 
-/// Desk sources read off the UI thread.
+/// What the notes hold for today, read off the UI thread.
 struct Desk {
     deadlines: Vec<desk::Deadline>,
-    daily: Vec<String>,
-    notifs: Vec<desk::Notice>,
+    daily: Vec<(PathBuf, String)>,
+    notices: Vec<desk::Notice>,
     weather: Option<desk::Weather>,
     screen: Option<(u64, Vec<(String, u64)>)>,
     battery: Option<(u8, bool)>,
-    disk: Option<(u64, u64)>, // (free, total) bytes of the disk holding the projects
-}
-
-fn desk_data(vault: &str, projects_dir: &str) -> Desk {
-    let today = chrono::Local::now().date_naive();
-    let disks = sysinfo::Disks::new_with_refreshed_list().ok();
-    let disk = disks.iter().flat_map(|d| d.iter()).filter(|d| Path::new(projects_dir).starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| (d.available_space(), d.total_space()));
-    Desk {
-        deadlines: desk::deadlines(vault, today),
-        daily: desk::daily_todos(vault, today),
-        notifs: desk::notifications(6),
-        weather: desk::weather(),
-        screen: desk::screen_time(3),
-        battery: desk::battery(),
-        disk,
-    }
-}
-
-fn dur(secs: u64) -> String {
-    let (h, m) = (secs / 3600, secs % 3600 / 60);
-    if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
-}
-
-fn gb(b: u64) -> String {
-    format!("{:.0} GB", b as f64 / 1e9)
-}
-
-/// System widget lines from the last CPU/memory poll and the desk's disk and battery.
-fn show_stats(ui: &AppWindow) {
-    with(|st| {
-        let mut v = vec![];
-        if let Some((cpu, used, total)) = st.sys {
-            v.push(Stat { label: ss("CPU"), value: ss(format!("{cpu:.0}%")), frac: cpu / 100.0, warn: cpu > 85.0 });
-            let f = used as f32 / total.max(1) as f32;
-            v.push(Stat { label: ss("Memory"), value: ss(format!("{:.1} / {:.0} GB", used as f64 / 1e9, total as f64 / 1e9)), frac: f, warn: f > 0.9 });
-        }
-        if let Some(d) = &st.desk {
-            if let Some((free, total)) = d.disk {
-                let f = 1.0 - free as f32 / total.max(1) as f32;
-                v.push(Stat { label: ss("Disk"), value: ss(format!("{} free", gb(free))), frac: f, warn: f > 0.92 });
-            }
-            if let Some((pct, charging)) = d.battery {
-                v.push(Stat { label: ss(if charging { "Battery · charging" } else { "Battery" }), value: ss(format!("{pct}%")), frac: pct as f32 / 100.0, warn: pct < 15 && !charging });
-            }
-        }
-        ui.set_sys_stats(model(v));
-    });
+    disk: Option<(u64, u64)>, // free and all bytes of the disk with the projects
 }
 
 thread_local! {
@@ -173,17 +175,13 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
 }
 
+fn now() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
 // ---- building UI items ---------------------------------------------------
 
 impl State {
-    fn image(&mut self, root: &str) -> Option<Image> {
-        if !self.images.contains_key(root) {
-            let img = info::icon(root, &self.art).and_then(|p| Image::load_from_path(&p).ok());
-            self.images.insert(root.to_string(), img);
-        }
-        self.images[root].clone()
-    }
-
     fn notes(&mut self, root: &str) -> info::Notes {
         if !self.notes.contains_key(root) {
             let n = info::notes(root, &self.vault_idx);
@@ -192,37 +190,101 @@ impl State {
         self.notes[root].clone()
     }
 
-    fn hue(&self, p: &Project) -> i32 {
-        self.colls.iter().position(|c| *c == p.collection).map(|i| if p.collection == "Home" { 8 } else if p.collection == "Other" { 7 } else { i as i32 }).unwrap_or(7)
+    /// A project's tile: its own icon, else its initials on a colour that is always the same for it.
+    fn tile(&mut self, i: usize) -> Tile {
+        let (root, name) = (self.projects[i].root.clone(), self.projects[i].name.clone());
+        if !self.images.contains_key(&root) {
+            let img = info::icon(&root, &self.art).and_then(|p| slint::Image::load_from_path(&p).ok());
+            self.images.insert(root.clone(), img);
+        }
+        let img = self.images[&root].clone();
+        let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 7;
+        Tile { hue: hue as i32, initials: ss(scan::initials(&name)), has_icon: img.is_some(), icon: img.unwrap_or_default() }
     }
 
+    /// The state of a project's most urgent open agent, "" without one.
     fn state_of(&self, root: &str) -> String {
-        self.agents.iter().find(|a| a.root == root).map(|a| a.state.clone()).unwrap_or_default()
+        self.agents.iter().find(|a| a.root == root && (a.window.is_some() || a.term.is_some())).map(|a| a.state.clone()).unwrap_or_default()
     }
 
-    fn item(&mut self, i: usize, slot: i32) -> ProjectItem {
+    fn item(&mut self, i: usize) -> ProjectItem {
         let p = self.projects[i].clone();
-        let img = self.image(&p.root);
         let h = self.health.get(&p.root).cloned().unwrap_or_default();
+        let mut note = vec![];
+        if let Some(s) = h.servers.first() { note.push(format!("runs on :{}", s.port)); } else if !h.containers.is_empty() { note.push("runs in Docker".into()); }
+        if let Some(g) = &h.git {
+            if g.changed > 0 { note.push(format!("{} changed", g.changed)); }
+            if g.ahead > 0 { note.push(format!("{} to push", g.ahead)); }
+        }
         ProjectItem {
+            tile: self.tile(i),
             idx: i as i32,
             name: ss(&p.name),
-            initials: ss(scan::initials(&p.name)),
-            hue: self.hue(&p),
-            has_icon: img.is_some(),
-            icon: img.unwrap_or_default(),
-            meta: ss(if p.sessions > 0 { format!("{} · {} session{}", scan::ago(p.last), p.sessions, if p.sessions == 1 { "" } else { "s" }) } else { "No sessions yet".into() }),
-            state: ss(self.state_of(&p.root)),
-            slot,
+            when: ss(if p.sessions > 0 { day_word(p.last) } else { String::new() }),
+            used: p.sessions > 0,
             pinned: self.s.pinned.contains(&p.root),
-            changed: h.git.as_ref().map(|g| g.changed as i32).unwrap_or(0),
-            ahead: h.git.as_ref().map(|g| g.ahead as i32).unwrap_or(0),
-            live: ss(h.servers.first().map(|v| format!(":{}", v.port)).or_else(|| (!h.containers.is_empty()).then(|| "Docker".to_string())).unwrap_or_default()),
+            state: ss(self.state_of(&p.root)),
+            next: ss(self.notes(&p.root).todo.first().map(|t| info::clip(t, 120)).unwrap_or_default()),
+            note: ss(note.join(", ")),
         }
     }
 
     fn find(&self, root: &str) -> Option<usize> {
-        self.projects.iter().position(|p| p.root == root)
+        self.order.iter().copied().find(|i| self.projects[*i].root == root)
+    }
+
+    /// The projects to show, in display order.
+    fn visible(&self) -> Vec<Project> {
+        self.order.iter().map(|i| self.projects[*i].clone()).collect()
+    }
+
+    /// Take in a scan: known projects are updated where they are, new ones added at the end.
+    fn put_projects(&mut self, found: Vec<Project>, vault_idx: Vec<(String, PathBuf)>) {
+        *self.roots.lock().unwrap() = found.iter().map(|p| p.root.clone()).collect();
+        let mut order = vec![];
+        for p in found {
+            let i = self.projects.iter().position(|q| q.root == p.root).unwrap_or(self.projects.len());
+            if i < self.projects.len() { self.projects[i] = p } else { self.projects.push(p) }
+            order.push(i);
+        }
+        self.order = order;
+        self.vault_idx = vault_idx;
+        self.notes.clear();
+        self.scan_at = std::time::Instant::now();
+    }
+
+    /// The project a vault folder (`02-Projects/<slug>`) is about: by the path in its note, else by name.
+    fn of_note(&self, slug: &str) -> Option<usize> {
+        let path = self.vault_idx.iter().find(|(_, f)| f.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == slug)).map(|x| &x.0);
+        path.and_then(|p| self.find(p)).or_else(|| self.order.iter().copied().find(|i| scan::encode(&self.projects[*i].name.to_lowercase()) == scan::encode(&slug.to_lowercase())))
+    }
+
+    /// The open terminals of a project, those that want an answer last.
+    fn open_in(&self, root: &str) -> Vec<live::Agent> {
+        let mut v: Vec<live::Agent> = self.agents.iter().filter(|a| a.root == root && (a.window.is_some() || a.term.is_some())).cloned().collect();
+        v.sort_by_key(|a| (a.state == "waiting", a.term.is_none()));
+        v
+    }
+
+    fn new_conv(&mut self, side: bool) -> Conv {
+        self.gens += 1;
+        Conv { gen: self.gens, side, ..Conv::default() }
+    }
+
+    /// The conversation a reply belongs to, if it is still at hand.
+    fn conv_of(&mut self, gen: u64) -> Option<&mut Conv> {
+        if self.conv.gen == gen { Some(&mut self.conv) } else { self.parked.as_mut().filter(|c| c.gen == gen) }
+    }
+
+    /// Today's conversation, on screen or not.
+    fn general(&mut self) -> &mut Conv {
+        if self.conv.side { self.parked.as_mut().expect("today's conversation is parked while a side chat is open") } else { &mut self.conv }
+    }
+
+    /// Back from a side chat or an earlier day to today's page.
+    fn leave(&mut self) {
+        self.past = None;
+        if let Some(c) = self.parked.take() { self.conv = c; }
     }
 }
 
@@ -240,222 +302,346 @@ fn when(ts: f64) -> String {
     }
 }
 
-fn refresh_home(ui: &AppWindow) {
-    refresh_head(ui);
-    refresh_list(ui);
-    with(|st| {
-        // facts (usage lives in the sidebar meters)
-        let now = chrono::Local::now();
-        let day = |d: i64| st.days.get(&(now - chrono::Duration::days(d)).format("%Y-%m-%d").to_string()).copied().unwrap_or(0);
-        let week: u32 = (0..7).map(day).sum();
-        let start = if day(0) > 0 { 0 } else { 1 }; // today may still be empty
-        let streak = (start..3650).take_while(|d| day(*d) > 0).count();
-        let facts = vec![
-            Fact { title: ss(now.format("%A").to_string()), value: ss(now.format("%-d %B").to_string()), sub: ss(""), warn: false },
-            Fact { title: ss("Today"), value: ss(plural(day(0) as usize, "session")), sub: ss(""), warn: false },
-            Fact { title: ss("Last 7 days"), value: ss(plural(week as usize, "session")), sub: ss(""), warn: false },
-            Fact { title: ss("Streak"), value: ss(if streak > 0 { plural(streak, "day") } else { "—".into() }), sub: ss(""), warn: false },
-        ];
-        ui.set_facts(model(facts));
-        set_usage(ui, &st.status.clone().filter(|_| st.s.agent == "claude")); // the meters are Claude's limits
-        let pin_idx: Vec<usize> = st.s.pinned.iter().filter_map(|r| st.find(r)).collect();
-        let pins: Vec<ProjectItem> = pin_idx.into_iter().map(|i| st.item(i, 0)).collect();
-        ui.set_pinned_items(model(pins));
+/// A day the way people say it: Today, Yesterday, Sunday, 18 Dec, Mar 2025.
+fn date_word(d: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let today = chrono::Local::now().date_naive();
+    match (today - d).num_days() {
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => d.format("%A").to_string(),
+        _ if d.year() == today.year() => d.format("%-d %b").to_string(),
+        _ => d.format("%b %Y").to_string(),
+    }
+}
 
-        // recent: pinned first, then most recently used; Alt+1..8
-        let mut order: Vec<usize> = st.s.pinned.iter().filter_map(|r| st.find(r)).collect();
-        let mut used: Vec<usize> = (0..st.projects.len()).filter(|i| st.projects[*i].sessions > 0 && !order.contains(i)).collect();
+fn day_word(ts: f64) -> String {
+    chrono::DateTime::from_timestamp(ts as i64, 0).map(|t| date_word(t.with_timezone(&chrono::Local).date_naive())).unwrap_or_default()
+}
+
+/// Everything that depends on the projects: the sidebar, the page on screen.
+fn refresh(ui: &AppWindow) {
+    sidebar(ui);
+    if ui.get_page() == "list" { show_list(ui); }
+    show(ui);
+}
+
+fn sidebar(ui: &AppWindow) {
+    with(|st| {
+        // open work: one line a project, the most urgent agent speaks for it
+        let mut seen = std::collections::HashSet::new();
+        let mut open = vec![];
+        for a in st.agents.iter().filter(|a| a.window.is_some() || a.term.is_some()) {
+            let Some(i) = st.find(&a.root).filter(|i| seen.insert(*i)) else { continue };
+            let (note, tone) = match a.state.as_str() { "waiting" => ("Needs you", "need"), "working" => ("Working", "work"), _ => ("Your turn", "") };
+            open.push((i, note, tone));
+        }
+        // pinned first, then the ones used last; what is open stands above already
+        let mut order: Vec<usize> = st.s.pinned.iter().filter_map(|r| st.find(r)).filter(|i| !seen.contains(i)).collect();
+        let mut used: Vec<usize> = st.order.iter().copied().filter(|i| st.projects[*i].sessions > 0 && !order.contains(i) && !seen.contains(i)).collect();
         used.sort_by(|a, b| st.projects[*b].last.total_cmp(&st.projects[*a].last));
-        order.extend(used);
+        let pins = order.len();
+        order.extend(used.into_iter().take(6usize.saturating_sub(pins)));
         order.truncate(8);
-        st.slots = order.clone();
-        let recent: Vec<ProjectItem> = order.iter().enumerate().map(|(k, i)| st.item(*i, k as i32 + 1)).collect();
+        let open = open.into_iter().map(|(i, note, tone)| NavRow { idx: i as i32, tile: st.tile(i), name: ss(&st.projects[i].name), note: ss(note), tone: ss(tone) }).collect();
+        // where each project was left: its latest session
+        let mut left: Vec<(usize, String, String, f64)> = vec![];
+        for s in &st.recent {
+            if left.len() >= 4 { break; }
+            if let Some(i) = st.find(&s.root).filter(|i| !left.iter().any(|c| c.0 == *i)) { left.push((i, s.id.clone(), info::clip(&s.title, 60), s.mtime)); }
+        }
+        let left = left.into_iter().map(|(i, id, title, t)| Chip { idx: i as i32, tile: st.tile(i), name: ss(&st.projects[i].name), title: ss(format!("{}, {title}", day_word(t))), id: ss(id) }).collect();
+        ui.set_chips(model(left));
+        let recent = order.iter().map(|i| NavRow { idx: *i as i32, tile: st.tile(*i), name: ss(&st.projects[*i].name), note: ss(if st.projects[*i].sessions > 0 { day_word(st.projects[*i].last) } else { String::new() }), tone: ss("") }).collect();
+        st.slots = order;
+        ui.set_open_work(model(open));
         ui.set_recent(model(recent));
-        let mut groups = vec![];
-        for c in st.colls.clone() {
-            let items: Vec<ProjectItem> = (0..st.projects.len()).filter(|i| st.projects[*i].collection == c && !order.contains(i)).collect::<Vec<_>>().into_iter().map(|i| st.item(i, 0)).collect();
-            if !items.is_empty() {
-                groups.push(Group { title: ss(if c == "Home" { "Home folder".to_string() } else { c.clone() }), items: model(items) });
-            }
-        }
-        ui.set_groups(model(groups));
-
-        // pick up where you left off: the latest session of each of the last few projects
-        let mut seen_roots = vec![];
-        let mut chips = vec![];
-        for sess in st.recent.clone() {
-            if chips.len() >= 4 || seen_roots.contains(&sess.root) { continue; }
-            if let Some(i) = st.find(&sess.root) {
-                seen_roots.push(sess.root.clone());
-                let t: String = sess.title.chars().take(48).collect();
-                chips.push(RecentChip { item: st.item(i, 0), id: ss(&sess.id), title: ss(t), when: ss(scan::ago(sess.mtime)) });
-            }
-        }
-        ui.set_recent_chips(model(chips));
-        if let Some(sess) = st.recent.first().cloned() {
-            if let Some(i) = st.find(&sess.root) {
-                ui.set_has_cont(true);
-                ui.set_cont(st.item(i, 0));
-                let q = info::clip(&sess.title, 140);
-                ui.set_cont_quote(ss(format!("“{q}”")));
-                ui.set_cont_when(ss(format!("{} · {}", scan::ago(sess.mtime), when(sess.mtime))));
-            }
-        } else {
-            ui.set_has_cont(false);
-        }
-
-        // sidebar
-        let colls: Vec<Coll> = st.colls.iter().filter_map(|c| {
-            let n = st.projects.iter().filter(|p| p.collection == *c).count();
-            (n > 0).then(|| Coll { name: ss(if c == "Home" { "Home folder" } else { c }), count: n as i32, hue: if c == "Home" { 8 } else if c == "Other" { 7 } else { st.colls.iter().position(|x| x == c).unwrap_or(7) as i32 } })
-        }).collect();
-        ui.set_colls(model(colls));
-        ui.set_project_count(st.projects.len() as i32);
-        ui.set_agent_label(ss(launch::AGENTS.iter().find(|a| a.0 == st.s.agent).map(|a| a.1).unwrap_or("Claude Code")));
-        ui.set_agent_tint(agent_color(&st.s.agent));
+        ui.set_project_count(st.order.len() as i32);
+        ui.set_agent_label(ss(launch::label(&st.s.agent)));
         let ca = launch::chat_agent(&st.s);
-        ui.set_chat_agent_label(ss(launch::label(ca)));
-        ui.set_chat_agent_tint(agent_color(ca));
-        let chat_list: Vec<&str> = launch::CHAT_AGENTS.iter().copied().filter(|a| *a == ca || launch::which(a).is_some()).collect();
-        ui.set_chat_agent_names(model(chat_list.iter().map(|a| ss(launch::label(a))).collect()));
-        ui.set_chat_agent_colors(model(chat_list.iter().map(|a| agent_color(a)).collect()));
-        ui.set_chat_agent_index(chat_list.iter().position(|a| *a == ca).unwrap_or(0) as i32);
+        let list: Vec<&str> = launch::CHAT_AGENTS.iter().copied().filter(|a| *a == ca || launch::which(a).is_some()).collect();
+        ui.set_chat_agent_names(model(list.iter().map(|a| ss(launch::label(a))).collect()));
+        ui.set_chat_agent_index(list.iter().position(|a| *a == ca).unwrap_or(0) as i32);
     });
-    refresh_agents(ui);
+    usage(ui);
 }
 
-fn refresh_agents(ui: &AppWindow) {
-    with(|st| {
-        let items: Vec<AgentItem> = st.agents.clone().iter().filter_map(|a| {
-            let i = st.find(&a.root)?;
-            let it = st.item(i, 0);
-            Some(AgentItem {
-                idx: i as i32,
-                name: it.name,
-                initials: it.initials,
-                hue: it.hue,
-                icon: it.icon,
-                has_icon: it.has_icon,
-                tool: ss(launch::AGENTS.iter().find(|t| t.0 == a.tool).map(|t| t.1).unwrap_or(&a.tool)),
-                tint: agent_color(&a.tool),
-                state: ss(&a.state),
-                wid: ss(a.window.clone().unwrap_or_default()),
-            })
+/// All projects, used last first, through the filter and the tab. A date that repeats the row above stays blank.
+fn show_list(ui: &AppWindow) {
+    let q = ui.get_filter().trim().to_lowercase();
+    let k = ui.get_tab().max(0) as usize;
+    let (items, tabs) = with(|st| {
+        let mut colls: Vec<String> = st.colls.iter().filter(|c| st.order.iter().any(|i| st.projects[*i].collection == **c)).cloned().collect();
+        colls.insert(0, String::new());
+        let coll = colls.get(k).cloned().unwrap_or_default();
+        let mut idx: Vec<usize> = st.order.iter().copied().filter(|i| {
+            let p = &st.projects[*i];
+            (coll.is_empty() || p.collection == coll) && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.root.to_lowercase().contains(&q))
         }).collect();
-        ui.set_agents(model(items));
+        idx.sort_by(|a, b| st.projects[*b].last.total_cmp(&st.projects[*a].last));
+        let mut last = SharedString::new();
+        let items: Vec<ProjectItem> = idx.into_iter().map(|i| {
+            let mut it = st.item(i);
+            if !it.used { it.when = ss("Not started"); }
+            if it.when == last { it.when = ss(""); } else { last = it.when.clone(); }
+            it
+        }).collect();
+        let same = st.tabs == colls;
+        st.tabs = colls.clone();
+        (items, (!same).then_some(colls))
     });
+    ui.set_projects(model(items));
+    if let Some(t) = tabs { ui.set_tabs(model(t.iter().map(|c| ss(match c.as_str() { "" => "All", "Home" => "Home folder", c => c })).collect())); }
 }
 
-fn show_list(ui: &AppWindow, title: &str, filter: impl Fn(&Project) -> bool, grouped: bool) {
-    with(|st| {
-        let idx: Vec<usize> = (0..st.projects.len()).filter(|i| filter(&st.projects[*i])).collect();
-        let mut groups = vec![];
-        if grouped {
-            for c in st.colls.clone() {
-                let items: Vec<ProjectItem> = idx.iter().filter(|i| st.projects[**i].collection == c).copied().collect::<Vec<_>>().into_iter().map(|i| st.item(i, 0)).collect();
-                if !items.is_empty() {
-                    groups.push(Group { title: ss(if c == "Home" { "Home folder".into() } else { c.clone() }), items: model(items) });
-                }
-            }
-        } else if !idx.is_empty() {
-            let items = idx.into_iter().map(|i| st.item(i, 0)).collect();
-            groups.push(Group { title: ss(""), items: model(items) });
-        }
-        ui.set_list_groups(model(groups));
-        ui.set_list_title(ss(title));
-    });
-    ui.set_page(ss("list"));
-}
-
-/// Bring a list page's tiles up to date (agents, git, servers) without changing which projects it shows.
-fn refresh_list(ui: &AppWindow) {
-    if ui.get_page() != "list" {
-        return;
-    }
-    let groups: Vec<Group> = with(|st| {
-        slint::Model::iter(&ui.get_list_groups()).map(|g| Group { title: g.title.clone(), items: model(slint::Model::iter(&g.items).map(|it| if (it.idx as usize) < st.projects.len() { st.item(it.idx as usize, 0) } else { it }).collect()) }).collect()
-    });
-    ui.set_list_groups(model(groups));
-}
-
-fn search(ui: &AppWindow, q: &str) {
-    if ui.get_mode() == "chat" {
-        return; // chat mode: the box only talks
-    }
-    let q = q.trim().to_lowercase();
-    if ui.get_page() == "home" && ui.get_dock_raw() < 1.0 {
-        // the desk shows matches under its prompt instead of switching pages
-        let rows: Vec<DeskRow> = matches(&q).into_iter().take(5).map(|i| with(|st| { let it = st.item(i, 0); row(it.name.as_str(), it.meta.as_str(), "", false, i as i32, "") })).collect();
-        ui.set_suggest(model(rows));
-        return;
-    }
-    if q.is_empty() {
-        if ui.get_page() == "list" && ui.get_searching() {
-            let back = with(|st| st.last_page.clone());
-            go(ui, &back, "");
-        }
-        return;
-    }
-    ui.set_searching(true);
-    ui.set_nav(ss(""));
-    show_list(ui, "Results", |p| p.name.to_lowercase().contains(&q) || p.root.to_lowercase().contains(&q), false);
-}
-
-fn matches(q: &str) -> Vec<usize> {
-    let q = q.trim().to_lowercase();
-    with(|st| (0..st.projects.len()).filter(|i| !q.is_empty() && (st.projects[*i].name.to_lowercase().contains(&q) || st.projects[*i].root.to_lowercase().contains(&q))).collect())
-}
-
-fn go(ui: &AppWindow, page: &str, arg: &str) {
-    let page = if page == "back" { with(|st| st.last_page.clone()) } else { page.to_string() };
-    ui.set_searching(false);
-    match page.as_str() {
+fn go(ui: &AppWindow, page: &str) {
+    with(State::leave);
+    ui.set_chat_id(ss(""));
+    match page {
         "list" => {
-            show_list(ui, "All projects", |_| true, true);
-            ui.set_nav(ss("list"));
+            if ui.get_page() != "list" { ui.set_filter(ss("")); ui.set_tab(0); }
+            show_list(ui);
+            ui.set_page(ss("list"));
         }
-        "coll" => {
-            let c = if arg == "Home folder" { "Home".to_string() } else { arg.to_string() };
-            show_list(ui, arg, |p| p.collection == c, false);
-            ui.set_nav(ss(format!("coll:{arg}")));
-        }
-        "activity" => {
-            ui.set_page(ss("home"));
-            ui.set_nav(ss("home"));
-            ui.invoke_scroll_section(ss("activity"));
-            // cards above it can still be filling in (weather, mail), which moves it: aim again once they settle
-            let w = ui.as_weak();
-            slint::Timer::single_shot(Duration::from_millis(900), move || if let Some(ui) = w.upgrade() { if ui.get_page() == "home" { ui.invoke_scroll_section(ss("activity")) } });
-        }
-        "chat" => show_chat(ui),
-        "settings" => {
-            refresh_settings(ui);
-            ui.set_page(ss("settings"));
-            ui.set_nav(ss("settings"));
-        }
+        "activity" => { load_activity(ui); ui.set_page(ss("activity")); }
+        "settings" => { refresh_settings(ui); ui.set_page(ss("settings")); }
         _ => {
-            ui.set_page(ss("home"));
-            ui.set_nav(ss("home"));
+            let there = ui.get_page() == "today";
+            ui.set_page(ss("today"));
+            show(ui);
+            if !there { ui.invoke_scroll_top(); } // the desk first; what was said today stands below it
         }
     }
-    let p = if page == "coll" { format!("coll:{arg}") } else { page.clone() };
-    with(|st| st.last_page = p.split(':').next().unwrap_or("home").to_string());
-    if page == "coll" {
-        with(|st| st.last_page = "home".into()); // Back from a project opened in a collection returns home
+    if page != "today" { show(ui); }
+}
+
+/// The page's entries, its title and its menu, from what is known now. Cheap: only what changed is drawn again.
+fn show(ui: &AppWindow) {
+    let page = ui.get_page().to_string();
+    let (heading, before, elsewhere, menu) = with(|st| {
+        if matches!(page.as_str(), "today" | "chat" | "project") {
+            let v = page::view(st, &page);
+            page::sync(st, v);
+        }
+        if page == "today" {
+            let cards = page::desk(st);
+            if cards != st.cards || !ui.get_desk_ready() {
+                let ui_card = |c: &page::Card| Card { kind: ss(c.kind), title: ss(&c.title), lines: model(c.lines.clone()) };
+                ui.set_cards_a(model(cards.iter().step_by(2).map(ui_card).collect()));
+                ui.set_cards_b(model(cards.iter().skip(1).step_by(2).map(ui_card).collect()));
+                ui.set_desk_ready(st.desk.is_some());
+                st.cards = cards;
+            }
+        }
+        keep_day(st);
+        let date = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap_or_default();
+        let on = st.past.as_ref().map_or(st.day.date.clone(), |d| d.date.clone());
+        let heading = if page == "chat" && st.past.is_none() {
+            let id = st.conv.sid.clone().unwrap_or_default();
+            slint::Model::iter(&ui.get_chats()).find(|c| c.id == id.as_str()).map(|c| c.title.to_string()).unwrap_or("Side chat".into())
+        } else {
+            date(&on).format("%A %-d %B").to_string()
+        };
+        let before = if page == "chat" && st.past.is_none() { String::new() } else if page == "project" { ui.get_before().to_string() } else { day::Day::before(&on).map(|d| date_word(date(&d))).unwrap_or_default() };
+        // the page menu
+        let mut m: Vec<(String, String)> = vec![];
+        if st.past.is_none() {
+            if st.conv.sid.is_some() { m.extend([("terminal", "Open in a terminal"), ("project", "Make it a project")].map(|(a, b)| (a.to_string(), b.to_string()))); }
+            m.push(("new".into(), "New side chat".into()));
+            if page == "chat" && st.conv.sid.is_some() { m.extend([("rename", "Rename"), ("delete", "Delete")].map(|(a, b)| (a.to_string(), b.to_string()))); }
+            let ca = launch::chat_agent(&st.s);
+            m.extend(launch::CHAT_AGENTS.iter().filter(|a| **a != ca && launch::which(a).is_some()).map(|a| (format!("agent:{a}"), format!("Ask {} instead", launch::label(a)))));
+        }
+        st.menu = m.iter().map(|x| x.0.clone()).collect();
+        (heading, before, page == "chat", m.into_iter().map(|x| ss(x.1)).collect::<Vec<_>>())
+    });
+    ui.set_heading(ss(heading));
+    ui.set_before(ss(before));
+    ui.set_elsewhere(elsewhere);
+    if slint::Model::iter(&ui.get_page_menu()).ne(menu.iter().cloned()) { ui.set_page_menu(model(menu)); }
+    ui.set_clock(ss(chrono::Local::now().format("%H:%M").to_string()));
+    if page == "today" { gauges(ui); }
+    if page == "project" {
+        if let Some(i) = with(|st| st.cur) {
+            let (item, runs) = with(|st| { let r = st.projects[i].root.clone(); (st.item(i), page::runs_of(st, &r)) });
+            if ui.get_proj() != item { ui.set_proj(item); }
+            if !same_runs(&ui.get_proj_runs(), &runs) { ui.set_proj_runs(model(runs)); }
+        }
     }
+}
+
+/// Today's cards that need no action: how the computer does, the weather, time at the screen.
+fn gauges(ui: &AppWindow) {
+    with(|st| {
+        let gb = |b: u64| format!("{:.0} GB", b as f64 / 1e9);
+        let stat = |label: &str, value: String, frac: f32, warn: bool| Stat { label: ss(label), value: ss(value), frac, warn };
+        let mut v = vec![];
+        if let Some((cpu, used, total)) = st.load {
+            v.push(stat("CPU", format!("{cpu:.0}%"), cpu / 100.0, cpu > 85.0));
+            let f = used as f32 / total.max(1) as f32;
+            v.push(stat("Memory", format!("{:.1} of {}", used as f64 / 1e9, gb(total)), f, f > 0.9));
+        }
+        let Some(d) = &st.desk else { return };
+        if let Some((free, total)) = d.disk {
+            let f = 1.0 - free as f32 / total.max(1) as f32;
+            v.push(stat("Disk", format!("{} free", gb(free)), f, f > 0.92));
+        }
+        if let Some((pct, charging)) = d.battery { v.push(stat(if charging { "Battery, charging" } else { "Battery" }, format!("{pct}%"), pct as f32 / 100.0, pct < 15 && !charging)); }
+        ui.set_stats(model(v));
+        let dur = |s: u64| if s >= 3600 { format!("{} h {:02} min", s / 3600, s % 3600 / 60) } else { format!("{} min", s / 60) };
+        let (total, apps) = d.screen.clone().unwrap_or_default();
+        ui.set_screen_total(ss(if total >= 60 { dur(total) } else { String::new() }));
+        let top = apps.first().map_or(1, |a| a.1.max(1)) as f32;
+        ui.set_screen_apps(model(apps.iter().filter(|a| a.1 >= 60).map(|(n, s)| stat(n, dur(*s), *s as f32 / top, false)).collect()));
+        ui.set_wx(d.weather.as_ref().map(|w| WeatherView {
+            has: true,
+            temp: ss(format!("{:.0}°", w.temp)),
+            text: ss(w.text),
+            place: ss(&w.place),
+            hilo: ss(if w.hi.is_nan() { String::new() } else { format!("{:.0}° to {:.0}°, wind {:.0} km/h", w.lo, w.hi, w.wind) }),
+            sun: ss(if w.sunrise.is_empty() { String::new() } else { format!("Sunrise {}, sunset {}", w.sunrise, w.sunset) }),
+            kind: ss(w.kind),
+            day: w.day,
+            windy: w.wind >= 25.0,
+            hours: model(w.hours.iter().map(|(t, k, c, _)| Hour { time: ss(t), kind: ss(*k), temp: ss(format!("{c:.0}°")) }).collect()),
+        }).unwrap_or_default());
+    });
+}
+
+fn same_runs(a: &ModelRc<Entry>, b: &[Entry]) -> bool {
+    use slint::Model;
+    a.row_count() == b.len() && a.iter().zip(b).all(|(x, y)| (x.time, x.text, x.note, x.act) == (y.time.clone(), y.text.clone(), y.note.clone(), y.act.clone()))
+}
+
+/// Scroll to the newest line, once the layout knows how long the page is.
+fn to_end(ui: &AppWindow) {
+    let w = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(40), move || { if let Some(ui) = w.upgrade() { ui.invoke_scroll_end() } });
+}
+
+fn show_end(ui: &AppWindow) {
+    show(ui);
+    to_end(ui);
+}
+
+/// Write today's page to disk when something on it changed.
+fn keep_day(st: &mut State) {
+    let c = st.general();
+    let wait = c.pending;
+    let said: Vec<day::Said> = c.msgs.iter().enumerate().filter(|(k, _)| Some(*k) != wait).map(|(_, m)| m.clone()).collect();
+    let sid = c.sid.clone().unwrap_or_default();
+    st.day.said = said;
+    st.day.chat = sid;
+    let open = st.day.runs.iter().any(|r| r.end == 0);
+    if st.day.core() == st.kept && !(open && st.kept_at.elapsed() > Duration::from_secs(60)) { return; }
+    if let Err(e) = st.day.save() { eprintln!("today's page not saved: {e}"); }
+    st.kept = st.day.core();
+    st.kept_at = std::time::Instant::now();
+}
+
+/// Today's page from disk, or a new one. A new day knows what the user said the day before.
+fn open_day(st: &mut State) {
+    let date = today();
+    let mut c = st.new_conv(false);
+    if let Some(d) = day::Day::load(&date) {
+        c.msgs = d.said.clone();
+        // the session is still there, and belongs to the agent in use
+        if chat::list(usize::MAX).iter().any(|x| x.0 == d.chat) { c.web = chat::read_web(&d.chat); c.sid = Some(d.chat.clone()); }
+        else if !c.msgs.is_empty() { c.carry = Some(handover(&c.msgs, "you")); }
+        st.kept = d.core();
+        st.day = d;
+    } else {
+        st.day = day::Day { date: date.clone(), ..day::Day::default() };
+        // the page of today as version 0.5 kept it
+        if st.s.general_day == date && !st.s.general.is_empty() {
+            c.msgs = said_in(&st.s.general, launch::label(launch::chat_agent(&st.s)));
+            if !c.msgs.is_empty() { c.web = chat::read_web(&st.s.general); c.sid = Some(st.s.general.clone()); }
+        }
+    }
+    st.before = said_before(&date);
+    st.conv = c;
+    st.parked = None;
+}
+
+fn said_before(date: &str) -> String {
+    let Some(d) = day::Day::before(date).and_then(|d| day::Day::load(&d)) else { return String::new() };
+    let said: Vec<String> = d.said.iter().filter(|m| m.user).map(|m| format!("- {}\n", info::clip(&m.text.replace('\n', " "), 200))).collect();
+    if said.is_empty() { return String::new(); }
+    format!("What I said to you in our last conversation, on {}:\n{}", d.date, said[said.len().saturating_sub(8)..].concat())
+}
+
+/// A stored chat's messages.
+fn said_in(id: &str, who: &str) -> Vec<day::Said> {
+    chat::history(id).into_iter().map(|(text, user, at)| day::Said { text, user, meta: if user { String::new() } else { who.to_string() }, at }).collect()
+}
+
+/// Past midnight: a new page. Runs that are still open go on there.
+fn turn_page(ui: &AppWindow) {
+    let turned = with(|st| {
+        let date = today();
+        if st.day.date == date || st.general().pending.is_some() { return false; }
+        keep_day(st);
+        let next = st.day.next(&date);
+        let _ = st.day.save();
+        st.day = next;
+        let c = st.new_conv(false);
+        *st.general() = c;
+        st.proj_from = 0;
+        st.before = said_before(&date);
+        true
+    });
+    if turned { refresh_desk(ui); refresh_chats(ui); }
+}
+
+/// Still on this project's page? (the user may have moved on while a fact loaded)
+fn here(ui: &AppWindow, i: usize) -> bool {
+    ui.get_page() == "project" && with(|st| st.cur == Some(i))
+}
+
+/// Read a project's sessions and git state, and show them if its page is still open.
+fn load_sessions(ui: &AppWindow, i: usize) {
+    let p = with(|st| st.projects[i].clone());
+    let w = ui.as_weak();
+    std::thread::spawn(move || {
+        let sessions = scan::project_sessions(&p, 60);
+        let git = info::git(&p.root);
+        let rows: Vec<(String, String, String)> = sessions.iter().map(|s| (s.id.clone(), info::clip(&s.title, 160), day_word(s.mtime))).collect();
+        let _ = w.upgrade_in_event_loop(move |ui| {
+            with(|st| st.health.entry(p.root.clone()).or_default().git = git);
+            if !here(&ui, i) { return; }
+            ui.set_proj_sessions(model(rows.into_iter().map(|(id, t, w)| SessionItem { id: ss(id), title: ss(t), when: ss(w) }).collect()));
+            ui.set_proj_loading(false);
+            show_health(&ui);
+        });
+    });
+}
+
+/// Bring the open project page up to date after a scan.
+fn refresh_project(ui: &AppWindow) {
+    let Some(i) = with(|st| st.cur).filter(|i| here(ui, *i)) else { return };
+    let (notes, same) = with(|st| {
+        let root = st.projects[i].root.clone();
+        let n = st.notes(&root);
+        let same = n.raw == st.proj_raw && n.roadmap() == st.proj_roadmap;
+        (n, same)
+    });
+    if !same { show_todos(ui, &notes); }
+    show(ui);
+    load_sessions(ui, i);
 }
 
 fn show_project(ui: &AppWindow, i: usize) {
-    let (root, item, notes, coll, facts, actions) = with(|st| {
+    let (root, item, notes, actions) = with(|st| {
+        st.leave();
         let p = st.projects[i].clone();
         st.cur = Some(i);
         st.cur_actions = info::actions(&p.root);
-        let facts = if p.sessions > 0 { format!("{}, last {}", plural(p.sessions, "session"), scan::ago(p.last)) } else { "No sessions yet".into() };
-        (p.root.clone(), st.item(i, 0), st.notes(&p.root), if p.collection == "Home" { "Home folder".into() } else { p.collection.clone() }, facts, st.cur_actions.iter().map(|a| ss(&a.label)).collect::<Vec<_>>())
+        st.proj_from = st.conv.msgs.len(); // what was said before is not about this page
+        (p.root.clone(), st.item(i), st.notes(&p.root), st.cur_actions.iter().map(|a| ss(&a.label)).collect::<Vec<_>>())
     });
+    ui.set_chat_id(ss(""));
+    ui.set_cur(i as i32);
     ui.set_proj(item);
-    ui.set_proj_coll(ss(coll));
-    ui.set_proj_facts(ss(facts));
     ui.set_proj_desc(ss(&notes.desc));
     ui.set_proj_actions(model(actions));
     show_todos(ui, &notes);
@@ -464,27 +650,10 @@ fn show_project(ui: &AppWindow, i: usize) {
     ui.set_proj_sessions(model(vec![]));
     ui.set_proj_loading(true);
     ui.set_page(ss("project"));
-    ui.set_nav(ss(""));
+    show(ui);
     show_health(ui);
-    let p = with(|st| st.projects[i].clone());
+    load_sessions(ui, i);
     let weak = ui.as_weak();
-    // still on this project's page? (the user may have moved on while a fact loaded)
-    fn here(ui: &AppWindow, i: usize, root: &str) -> bool {
-        ui.get_page() == "project" && ui.get_proj().idx as usize == i && with(|st| st.projects.get(i).is_some_and(|p| p.root == root))
-    }
-    let (w, r) = (weak.clone(), root.clone());
-    std::thread::spawn(move || {
-        let sessions = scan::project_sessions(&p, 60);
-        let git = info::git(&p.root);
-        let rows: Vec<(String, String, String)> = sessions.iter().map(|s| (s.id.clone(), info::clip(&s.title, 160), format!("{} · {}", scan::ago(s.mtime), when(s.mtime)))).collect();
-        let _ = w.upgrade_in_event_loop(move |ui| {
-            with(|st| st.health.entry(r.clone()).or_default().git = git);
-            if !here(&ui, i, &r) { return; }
-            ui.set_proj_sessions(model(rows.into_iter().map(|(id, t, sub)| SessionItem { id: ss(id), title: ss(t), sub: ss(sub) }).collect()));
-            ui.set_proj_loading(false);
-            show_health(&ui);
-        });
-    });
     // GitHub (cached 5 min) and the size on disk come slower, each on its own
     let fresh = with(|st| st.remote.get(&root).is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(300)));
     if launch::github_url(&root).is_some() && !fresh {
@@ -493,7 +662,7 @@ fn show_project(ui: &AppWindow, i: usize) {
             let remote = health::remote(&r);
             let _ = w.upgrade_in_event_loop(move |ui| {
                 with(|st| st.remote.insert(r.clone(), (std::time::Instant::now(), remote)));
-                if here(&ui, i, &r) { show_health(&ui); }
+                if here(&ui, i) { show_health(&ui); }
             });
         });
     }
@@ -503,7 +672,7 @@ fn show_project(ui: &AppWindow, i: usize) {
             let size = health::size(Path::new(&r), 400_000);
             let _ = w.upgrade_in_event_loop(move |ui| {
                 with(|st| st.sizes.insert(r.clone(), size));
-                if here(&ui, i, &r) { show_health(&ui); }
+                if here(&ui, i) { show_health(&ui); }
             });
         });
     }
@@ -511,7 +680,6 @@ fn show_project(ui: &AppWindow, i: usize) {
 
 /// The project page's to-dos, from its roadmap note.
 fn show_todos(ui: &AppWindow, notes: &info::Notes) {
-    ui.set_proj_todo_head(ss(if notes.todo.is_empty() && notes.done == 0 { "To do".to_string() } else { format!("To do · {} open{}", notes.todo.len(), if notes.done > 0 { format!(", {} done", notes.done) } else { String::new() }) }));
     ui.set_proj_todos(model(notes.todo.iter().take(12).map(ss).collect()));
     ui.set_proj_todo_more(notes.todo.len().saturating_sub(12) as i32);
     ui.set_proj_can_add(notes.dir.is_some());
@@ -525,75 +693,91 @@ fn reload_todos(ui: &AppWindow) {
     show_todos(ui, &notes);
 }
 
-/// The project page's health cells and lists: git, last commit, what runs, GitHub, size.
+/// What is known about a project beyond its sessions: git, last commit, what runs, GitHub, size.
 fn show_health(ui: &AppWindow) {
     let Some(i) = with(|st| st.cur) else { return };
     let fact = |t: &str, v: String, sub: String, warn: bool| Fact { title: ss(t), value: ss(v), sub: ss(sub), warn };
-    let (facts, git_line, prs, servers, restore) = with(|st| {
+    let (facts, links, restore) = with(|st| {
         let root = st.projects[i].root.clone();
         let h = st.health.get(&root).cloned().unwrap_or_default();
         let mut f = vec![];
-        let mut git_line = String::new();
+        let mut links: Vec<(String, String, String)> = h.servers.iter().map(|s| (format!("{} on :{}", s.name, s.port), "dev server".to_string(), format!("http://localhost:{}", s.port))).collect();
         match &h.git {
             Some(g) => {
                 let mut parts = vec![];
-                if g.changed > 0 { parts.push(format!("{} changed", g.changed)); }
-                if g.ahead > 0 { parts.push(format!("{} to push", g.ahead)); }
-                if g.behind > 0 { parts.push(format!("{} to pull", g.behind)); }
-                let state = if parts.is_empty() { "clean".to_string() } else { parts.join(" · ") };
-                git_line = format!("{} · {state}", g.branch);
-                f.push(fact("Git", g.branch.clone(), state, g.changed > 0 || g.ahead > 0));
-                if let Some((t, subject)) = &g.last {
-                    f.push(fact("Last commit", scan::ago(*t), subject.clone(), false));
-                }
+                if g.changed > 0 { parts.push(format!("{} changed", plural(g.changed, "file"))); }
+                if g.ahead > 0 { parts.push(format!("{} to push", plural(g.ahead, "commit"))); }
+                if g.behind > 0 { parts.push(format!("{} to pull", plural(g.behind, "commit"))); }
+                f.push(fact("Branch", g.branch.clone(), if parts.is_empty() { "nothing to commit or push".into() } else { parts.join(", ") }, false));
+                if let Some((t, subject)) = &g.last { f.push(fact("Last commit", day_word(*t), subject.clone(), false)); }
             }
             None => f.push(fact("Git", "No repository".into(), String::new(), false)),
         }
-        let run: Vec<String> = h.servers.iter().map(|s| format!(":{}", s.port)).chain(h.containers.iter().cloned()).collect();
-        let names: Vec<String> = h.servers.iter().map(|s| s.name.clone()).collect();
-        f.push(fact("Running", if run.is_empty() { "Nothing".into() } else { run.join("  ") }, if run.is_empty() { "No dev server".into() } else if h.containers.is_empty() { names.join(", ") } else { "Docker".into() }, false));
-        let mut prs = vec![];
+        if !h.containers.is_empty() { f.push(fact("Running", h.containers.join(", "), "in Docker".into(), false)); }
         if launch::github_url(&root).is_some() {
             f.push(match st.remote.get(&root).map(|r| &r.1) {
-                None => fact("GitHub", "…".into(), "Checking".into(), false),
-                Some(Err(e)) => fact("GitHub", "—".into(), e.clone(), false),
+                None => fact("GitHub", "Checking".into(), String::new(), false),
+                Some(Err(e)) => fact("GitHub", "Not reached".into(), e.clone(), false),
                 Some(Ok(r)) => {
-                    prs = r.prs.iter().map(|(n, t, u)| SessionItem { id: ss(u), title: ss(format!("#{n}  {t}")), sub: ss("Open pull request") }).collect();
-                    let ci = r.ci.as_ref().map(|(state, name, _)| format!("CI {state}{}", if name.is_empty() { String::new() } else { format!(" · {name}") })).unwrap_or_else(|| "No CI runs".into());
-                    fact("GitHub", if r.prs.is_empty() { "No open PRs".into() } else { plural(r.prs.len(), "open PR") }, ci, r.ci.as_ref().is_some_and(|c| c.0 == "failing"))
+                    links.extend(r.prs.iter().map(|(n, t, u)| (format!("#{n} {t}"), "pull request".to_string(), u.clone())));
+                    let ci = r.ci.as_ref().map(|(state, name, _)| format!("CI {state}{}", if name.is_empty() { String::new() } else { format!(", {name}") })).unwrap_or_else(|| "no CI runs".into());
+                    fact("GitHub", if r.prs.is_empty() { "No open pull requests".into() } else { plural(r.prs.len(), "open pull request") }, ci, r.ci.as_ref().is_some_and(|c| c.0 == "failing"))
                 }
             });
         }
-        f.push(match st.usage.as_ref().map(|u| u.get(&root)) {
-            None => fact("Last 90 days", "…".into(), "Counting".into(), false),
-            Some(None) => fact("Last 90 days", "No prompts".into(), "No agent use".into(), false),
-            Some(Some((p, t))) => fact("Last 90 days", plural(*p as usize, "prompt"), format!("{} output tokens", short(*t)), false),
-        });
-        f.push(match st.sizes.get(&root) {
-            Some((b, capped)) => fact("Size", format!("{}{}", if *capped { "over " } else { "" }, health::bytes(*b)), "on disk".into(), false),
-            None => fact("Size", "…".into(), "Measuring".into(), false),
-        });
-        let servers = h.servers.iter().map(|s| SessionItem { id: ss(format!("http://localhost:{}", s.port)), title: ss(format!("{} on :{}", s.name, s.port)), sub: ss("Open in the browser") }).collect::<Vec<_>>();
-        (f, git_line, prs, servers, h.restore)
+        if let Some(Some((p, t))) = st.usage.as_ref().map(|u| u.get(&root)) { f.push(fact("Last 90 days", plural(*p as usize, "prompt"), format!("{} output tokens", short(*t)), false)); }
+        if let Some((b, capped)) = st.sizes.get(&root) { f.push(fact("Size", format!("{}{}", if *capped { "over " } else { "" }, health::bytes(*b)), String::new(), false)); }
+        st.links = links.iter().map(|l| l.2.clone()).collect();
+        let links: Vec<Line> = links.into_iter().enumerate().map(|(k, (t, sub, _))| Line { key: k as i32, text: ss(t), sub: ss(sub), act: ss("Open"), ..Line::default() }).collect();
+        (f, links, h.restore)
     });
     ui.set_proj_health(model(facts));
-    ui.set_proj_git(ss(git_line));
-    ui.set_proj_prs(model(prs));
-    ui.set_proj_servers(model(servers));
+    ui.set_proj_links(model(links));
     ui.set_proj_restore(restore);
 }
 
 /// An agent finished or needs you: a desktop notification; clicking it brings up the agent's window.
 fn agent_event(a: &live::Agent, e: notify::Event) {
     let (on, name) = with(|st| (st.s.notify, st.find(&a.root).map(|i| st.projects[i].name.clone())));
-    let (true, Some(name)) = (on, name) else { return };
+    let Some(name) = name.filter(|_| on) else { return };
     let tool = launch::label(&a.tool);
     let (title, body) = match e {
         notify::Event::Finished => (format!("{name} is done"), format!("{tool} finished. Your turn.")),
-        notify::Event::NeedsYou => (format!("{name} needs you"), format!("{tool} is waiting for an answer.")),
+        notify::Event::NeedsYou => {
+            let q = if a.tool == "claude" { scan::last_question(&a.cwd, &a.session) } else { String::new() };
+            (format!("{name} needs you"), if q.is_empty() { format!("{tool} is waiting for an answer.") } else { q })
+        }
     };
     let win = a.window.clone();
     notify::send(&title, &body, move || { if let Some(w) = win { live::focus(&w); } });
+}
+
+/// What an agent was last asked, for its line on the page.
+fn asked(recent: &[scan::Session], a: &live::Agent) -> String {
+    let t = if a.tool == "claude" { scan::last_prompt(&a.cwd, &a.session) } else { String::new() };
+    let t = if t.is_empty() { recent.iter().find(|s| s.id == a.session).map(|s| s.title.clone()).unwrap_or_default() } else { t };
+    info::clip(&t, 140)
+}
+
+/// Take in the agents running now: their lines on today's page open, change and close.
+fn track(ui: &AppWindow, agents: &[live::Agent]) {
+    let ended = with(|st| {
+        let recent = &st.recent;
+        st.day.track(now(), agents, |a| asked(recent, a), |a| if a.tool == "claude" { scan::last_question(&a.cwd, &a.session) } else { String::new() }).1
+    });
+    for (start, root) in ended {
+        let w = ui.as_weak();
+        std::thread::spawn(move || {
+            let git = info::git(&root);
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                with(|st| {
+                    if let Some(r) = st.day.runs.iter_mut().find(|r| r.start == start && r.root == root && r.end > 0) { r.note = page::result(git.as_ref()); }
+                    st.health.entry(root).or_default().git = git;
+                });
+                show(&ui);
+            });
+        });
+    }
 }
 
 /// Links Cove itself found (GitHub pull requests, a local dev server), as opposed to links in replies.
@@ -631,7 +815,6 @@ fn refresh_settings(ui: &AppWindow) {
     });
     let mut it = out.into_iter();
     let (m, i) = it.next().unwrap(); ui.set_agent_names(m); ui.set_agent_index(i);
-    ui.set_agent_colors(model(with(|st| st.choices.get("agent").map(|l| l.iter().map(|(k, _)| agent_color(k)).collect()).unwrap_or_default())));
     ui.set_local_model(ss(&s.local_model));
     let (m, i) = it.next().unwrap(); ui.set_term_names(m); ui.set_term_index(i);
     let (m, i) = it.next().unwrap(); ui.set_editor_names(m); ui.set_editor_index(i);
@@ -642,14 +825,12 @@ fn refresh_settings(ui: &AppWindow) {
     let (m, i) = it.next().unwrap(); ui.set_speed_names(m); ui.set_speed_index(i);
     let kokoro = speech::kokoro().is_some();
     ui.set_voice_enabled(kokoro && (s.voice_engine == "kokoro" || s.voice_engine == "auto"));
-    ui.set_talkback(s.talkback);
-    ui.set_auto_send(s.auto_send);
     ui.set_auto_update(s.auto_update);
     ui.set_mail_on(s.mail);
     ui.set_titles_on(s.window_titles);
     ui.set_notify_on(s.notify);
     ui.set_os_keys(ss(if cfg!(windows) {
-        "Anywhere in Windows: Ctrl+Alt+F9 opens Cove, Ctrl+Alt+F10 starts listening. To change them, open the Cove shortcut in the Start menu folder, then Properties › Shortcut key."
+        "Anywhere in Windows: Ctrl+Alt+F9 opens Cove, Ctrl+Alt+F10 starts listening. To change them, open the Cove shortcut in the Start menu folder, then Properties, Shortcut key."
     } else {
         "Anywhere on your desktop: bind a key to “cove --listen” in your desktop's keyboard settings (the README shows niri, Hyprland, sway, GNOME and KDE)."
     }));
@@ -689,9 +870,9 @@ fn voice_note(kokoro: bool) -> String {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["settings"]["selected_model"].as_str().map(str::to_string));
     let input = match (launch::which("handy").is_some(), model) {
-        _ if asr::installed().is_some() => "Voice: press the Copilot key with Cove in front to talk; words appear as you speak, each pause sends, replies are read aloud, and it keeps listening until you press the key again. When Cove is not in front, the key only brings it up. It is ready a moment after Cove starts. Speech to text: Parakeet in ~/.local/share/asr.".to_string(),
+        _ if asr::installed().is_some() => "Hold Talk, or the Copilot key with Cove in front, and speak: your words appear in the box, and you send them. A short press keeps listening until the next one. Call is for talking back and forth: Cove answers aloud and nothing is written. Speech to text: Parakeet in ~/.local/share/asr.".to_string(),
         (false, _) => "Voice input needs Handy (handy.computer).".to_string(),
-        (true, m) => format!("Voice input: Handy{}. Press the Copilot key to talk; press it again to stop. It brings Cove to the front.", m.map(|m| format!(" with {m}")).unwrap_or_default()),
+        (true, m) => format!("Voice input: Handy{}. Hold Talk or the Copilot key and speak; Handy writes your words into the box. A call needs the speech model from the README.", m.map(|m| format!(" with {m}")).unwrap_or_default()),
     };
     let output = if kokoro { " Kokoro lives in ~/.local/share/kokoro." } else { " For a natural voice, put a Kokoro model in ~/.local/share/kokoro (see the README)." };
     format!("{input}{output} Changing the chat folder starts a fresh chat list; older chats stay in the old folder.")
@@ -711,23 +892,6 @@ fn apply_theme(ui: &AppWindow) {
     let t = ui.global::<Theme>();
     t.set_dark(dark);
     t.set_alpha(platform::glass_alpha(&glass));
-    let mut acc = platform::accent().unwrap_or((10, 132, 255));
-    let ground = if dark { (36, 36, 42) } else { (244, 244, 248) };
-    if !dark && platform::luminance(acc) > 0.25 {
-        acc = platform::mix(acc, (0, 0, 0), 0.35);
-    }
-    let on = if platform::contrast(acc, (255, 255, 255)) >= platform::contrast(acc, (17, 17, 20)) { (255, 255, 255) } else { (17, 17, 20) };
-    let mut text = acc;
-    for _ in 0..8 {
-        if platform::contrast(text, ground) >= 4.5 {
-            break;
-        }
-        text = platform::mix(text, if dark { (255, 255, 255) } else { (0, 0, 0) }, 0.2);
-    }
-    let c = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
-    t.set_accent(c(acc));
-    t.set_on_accent(c(on));
-    t.set_accent_text(c(text));
     #[cfg(any(windows, target_os = "macos"))]
     apply_vibrancy(ui, dark, &glass);
 }
@@ -755,47 +919,22 @@ fn report(ui: &AppWindow, r: std::io::Result<()>, what: &str) {
     }
 }
 
+/// A line from Cove: on the page where there is a conversation, else for a moment at the foot of the page.
 fn say(ui: &AppWindow, text: &str) {
+    if !matches!(ui.get_page().as_str(), "today" | "chat" | "project") {
+        ui.set_toast(ss(text));
+        let w = ui.as_weak();
+        return with(|st| st.toast.start(slint::TimerMode::SingleShot, Duration::from_secs(8), move || { if let Some(ui) = w.upgrade() { ui.set_toast(ss("")) } }));
+    }
     with(|st| {
-        st.msgs.push((text.to_string(), false, String::new()));
-        let n = st.msgs.len();
-        if n > 200 {
-            st.msgs.drain(..n - 200);
-        }
+        tell(&mut st.conv, text, false);
+        if let Some(c) = &mut st.call { c.owed += 1; let _ = c.say.send((speech::generation(), text.to_string())); }
     });
-    show_msgs(ui);
-    ui.set_reply_open(true);
+    show_end(ui);
 }
 
-/// Last few messages for the desk and other pages; the whole conversation for the chat page, scrolled to its end.
-fn show_msgs(ui: &AppWindow) {
-    with(|st| {
-        ui.set_msgs(model(st.msgs.iter().rev().take(8).rev().map(|(t, u, m)| msg(t, *u, m)).collect()));
-        ui.set_chat_msgs(model(st.msgs.iter().map(|(t, u, m)| msg(t, *u, m)).collect()));
-    });
-    let w = ui.as_weak();
-    slint::Timer::single_shot(Duration::from_millis(30), move || { if let Some(ui) = w.upgrade() { ui.invoke_scroll_chat_end() } });
-}
-
-/// A message for the UI: replies split into markdown blocks; what the user typed stays plain.
-fn msg(text: &str, user: bool, meta: &str) -> Msg {
-    let block = |kind: &str, text: &str, rich: slint::StyledText| Block { kind: ss(kind), text: ss(text), rich };
-    let blocks: Vec<Block> = if user {
-        text.lines().map(|l| block("p", l, slint::StyledText::from_plain_text(l))).collect() // StyledText draws no \n in plain text
-    } else {
-        md::blocks(text)
-            .into_iter()
-            .map(|(k, t)| {
-                let rich = match k {
-                    md::Kind::Prose | md::Kind::Quote => md::rich(&t),
-                    md::Kind::Heading => md::rich(&format!("**{t}**")),
-                    _ => slint::StyledText::default(),
-                };
-                block(k.name(), &t, rich)
-            })
-            .collect()
-    };
-    Msg { text: ss(text), user, blocks: model(blocks), meta: ss(meta) }
+fn tell(c: &mut Conv, text: &str, user: bool) {
+    c.msgs.push(day::Said { text: text.to_string(), user, meta: String::new(), at: now() });
 }
 
 /// Handy's remote commands, in order, off the UI thread (each hands its message to the running Handy).
@@ -828,16 +967,14 @@ fn voice(st: &State) -> speech::Voice {
 }
 
 fn say_user(text: &str) {
-    with(|st| st.msgs.push((text.to_string(), true, String::new())));
+    with(|st| tell(&mut st.conv, text, true));
 }
 
-/// The chat page: conversation, bar at the bottom.
-fn show_chat(ui: &AppWindow) {
-    ui.set_mode(ss("chat"));
-    ui.set_page(ss("chat"));
-    ui.set_nav(ss("chat"));
-    show_msgs(ui);
-    ui.invoke_focus_input();
+/// Go to the project's open terminal, or continue where it was left, or start.
+fn start_project(ui: &AppWindow, i: usize) {
+    let (used, open) = with(|st| { let p = st.projects[i].clone(); (p.sessions > 0, st.open_in(&p.root)) });
+    if open.iter().any(|a| a.window.as_deref().is_some_and(live::focus)) { return; }
+    launch_project(ui, i, if used { Mode::Continue } else { Mode::New(None) });
 }
 
 fn launch_project(ui: &AppWindow, i: usize, mode: Mode) {
@@ -879,11 +1016,15 @@ fn run_action(ui: &AppWindow, root: &str, a: &info::Action) {
 }
 
 fn ask(ui: &AppWindow, text: &str) {
+    let text = text.trim();
     // quick capture into the vault inbox: "note: …", "todo: …"
     let lower = text.to_lowercase();
     for (pre, todo) in [("note:", false), ("todo:", true), ("idea:", false)] {
         if let Some(rest) = lower.strip_prefix(pre).map(|_| text[pre.len()..].trim()) {
             let vault = with(|st| st.s.vault.clone());
+            if rest.is_empty() {
+                return say(ui, &format!("Write it after “{pre}”."));
+            }
             if vault.is_empty() {
                 return say(ui, "Set a notes vault in Settings to keep notes.");
             }
@@ -894,79 +1035,260 @@ fn ask(ui: &AppWindow, text: &str) {
             return;
         }
     }
-    if router::asks_next(text) {
-        return what_next(ui, text);
-    }
     say_user(text);
-    if ui.get_mode() == "chat" {
-        return chat_send(ui, text);
+    if let Some(all) = assist::asks_reopen(text) {
+        let mut w = with(|st| st.wins.last());
+        if !all { w.truncate(1); }
+        return reopen(ui, w);
     }
-    let projects = with(|st| st.projects.clone());
-    let chatting = with(|st| st.chat_sid.is_some());
-    match router::route(text, &projects) {
-        // mid-chat, "make this a project" takes the chat with it
-        Some(router::Route::New { name }) if chatting => {
-            open_new(ui, &name, "");
-            ui.set_new_from_chat(true);
+    let (projects, chatting) = with(|st| (st.visible(), st.conv.side && st.conv.sid.is_some()));
+    let calling = with(|st| st.call.is_some());
+    if let Some(name) = router::new_project(text, &projects).filter(|_| !calling) {
+        say(ui, "Where should it live?");
+        open_new(ui, &name, if chatting { "" } else { text });
+        return ui.set_new_from_chat(chatting); // mid-chat, "make this a project" takes the chat with it
+    }
+    if let Some((k, order)) = router::order(text, &projects) {
+        let i = with(|st| st.order[k]);
+        return carry_out(ui, i, order, text);
+    }
+    // a project's name and nothing else: its page
+    if let Some(k) = projects.iter().position(|p| p.name.eq_ignore_ascii_case(text)).filter(|_| !calling) {
+        with(|st| { st.conv.msgs.pop(); });
+        let i = with(|st| st.order[k]);
+        return show_project(ui, i);
+    }
+    chat_send(ui, text)
+}
+
+/// A short order on one project: "open lexika", "run the geoai app", "continue ogal".
+fn carry_out(ui: &AppWindow, i: usize, order: router::Order, text: &str) {
+    let p = with(|st| st.projects[i].clone());
+    if order == router::Order::Run {
+        let t = text.to_lowercase();
+        let acts = info::actions(&p.root);
+        if let Some(a) = acts.iter().find(|a| a.label.to_lowercase().split_whitespace().any(|w| w.len() > 3 && t.contains(w))).or(acts.first()) {
+            say(ui, &format!("Starting {}…", a.label));
+            return run_action(ui, &p.root, a);
         }
-        // mid-chat, naming a project is conversation unless it asks to go there
-        Some(router::Route::Project { .. }) if chatting && !router::explicit_open(text) => chat_send(ui, text),
-        // a project's name alone (or with a word or two) is not a task: talk instead of starting an agent there
-        Some(router::Route::Project { run: false, status: false, .. }) if text.split_whitespace().count() <= 3 && !router::explicit_open(text) => chat_send(ui, text),
-        Some(router::Route::New { name }) => {
-            say(ui, "Where should it live?");
-            open_new(ui, &name, text);
+    }
+    let cont = order == router::Order::Continue && p.sessions > 0;
+    open_session(ui, i, if cont { Mode::Continue } else { Mode::New(None) });
+}
+
+/// Go to the project's open terminal, or open one.
+fn open_session(ui: &AppWindow, i: usize, mode: Mode) {
+    let (name, open) = with(|st| { let p = st.projects[i].clone(); (p.name, st.open_in(&p.root)) });
+    if open.iter().any(|a| a.window.as_deref().is_some_and(live::focus)) {
+        return say(ui, &format!("{name} is already open: here is its window."));
+    }
+    say(ui, &format!("{} {name}.", if matches!(mode, Mode::New(_)) { "Opening" } else { "Continuing" }));
+    launch_project(ui, i, mode);
+}
+
+/// Give `task` to the project's agent: typed into its open terminal, or in a new one. Its line on today's page,
+/// named `label`, opens at once and stays open until there is a result.
+fn deliver(ui: &AppWindow, i: usize, label: &str, task: &str, cont: bool) {
+    let (s, p, mut open) = with(|st| { let p = st.projects[i].clone(); let o = st.open_in(&p.root); (st.s.clone(), p, o) });
+    let begin = |tool: &str, pid: u32| {
+        with(|st| st.day.begin(now(), &p.root, tool, pid, label, task));
+        if with(|st| st.call.is_some()) { show(ui); } // the reply said so
+        else if ui.get_page() == "chat" { say(ui, &format!("{} works on it in {}. You can follow it on today's page.", launch::label(tool), p.name)); } else { show_end(ui); }
+    };
+    // one opened seconds ago is not in the list of agents yet
+    for t in term::open(&p.root) {
+        if !open.iter().any(|a| a.term == Some(t)) { open.push(live::Agent { root: p.root.clone(), tool: s.agent.clone(), term: Some(t), ..Default::default() }) }
+    }
+    let mut why = None;
+    for a in &open {
+        let r = match a.term { _ if a.state == "waiting" => Err(term::No::Asks), Some(t) => term::send(t, task), None => Err(term::No::Gone) };
+        match r {
+            Ok(()) => {
+                if let Some(w) = &a.window { live::focus(w); }
+                return begin(&a.tool, a.pid);
+            }
+            Err(term::No::Gone) if a.term.is_some() => {} // it closed a moment ago
+            Err(e) => { why.get_or_insert((a.window.clone(), e)); }
         }
-        Some(router::Route::Project { idx, run, status }) => act_on(ui, idx, run, status, text),
-        None if chatting => chat_send(ui, text),
-        None => {
-            say(ui, "Thinking…");
-            let cat: Vec<(String, String)> = with(|st| st.projects.clone().iter().map(|p| (p.root.clone(), st.notes(&p.root).desc)).collect());
-            let weak = ui.as_weak();
-            let text = text.to_string();
-            std::thread::spawn(move || {
-                let j = router::llm_route(&text, &cat);
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    // model output is untrusted: only known projects, and a dialog for anything that creates
-                    let j = j.unwrap_or_default();
-                    let act = j["action"].as_str().unwrap_or("").to_string();
-                    let prompt = j["prompt"].as_str().filter(|p| !p.is_empty()).unwrap_or(&text).to_string();
-                    match act.as_str() {
-                        "new" => {
-                            say(&ui, "Where should it live?");
-                            open_new(&ui, &j["name"].as_str().unwrap_or("").chars().take(60).collect::<String>(), &prompt);
-                        }
-                        "open" => match j["project"].as_str().and_then(|r| with(|st| st.find(r))) {
-                            Some(i) => act_on(&ui, i, false, false, &prompt),
-                            None => say(&ui, "Which project? Try its name."),
-                        },
-                        _ => { unthink(&ui); chat_send(&ui, &text) } // a question or an idea: talk it through
-                    }
-                });
-            });
-        }
+    }
+    if let Some((window, e)) = why {
+        let copied = platform::copy(task);
+        if let Some(w) = window { live::focus(&w); }
+        let e = match e {
+            term::No::Asks => "is waiting for your answer, so I did not type into it. Answer it first",
+            term::No::Typing => "has text you have not sent yet, so I did not type into it",
+            term::No::Gone => "was not opened by this version of Cove, so I cannot type into it",
+        };
+        return say(ui, &format!("The open {} terminal {e}. {}", p.name, if copied { "The task is copied: paste it there.".to_string() } else { format!("The task: {task}") }));
+    }
+    let mode = if cont && p.sessions > 0 { Mode::ContinueWith(task) } else { Mode::New(Some(task)) };
+    match launch::agent(&s, &p.root, mode) {
+        Ok(()) => begin(&s.agent, 0),
+        e => report(ui, e, "the terminal"),
     }
 }
 
-fn act_on(ui: &AppWindow, i: usize, run: bool, status: bool, text: &str) {
-    let (p, notes, acts) = with(|st| { let p = st.projects[i].clone(); let n = st.notes(&p.root); (p.clone(), n, info::actions(&p.root)) });
-    if run && !acts.is_empty() {
-        let t = text.to_lowercase();
-        let a = acts.iter().find(|a| a.label.to_lowercase().split_whitespace().any(|w| w.len() > 3 && t.contains(w))).unwrap_or(&acts[0]);
-        say(ui, &format!("Starting {}…", a.label));
-        return run_action(ui, &p.root, a);
-    }
-    if status && (!notes.todo.is_empty() || !notes.desc.is_empty()) {
-        let mut m = format!("{}: {}", p.name, notes.desc.chars().take(200).collect::<String>());
-        if !notes.todo.is_empty() {
-            m += &format!("\n{} open, {} done. Next: {}", notes.todo.len(), notes.done, notes.todo.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
+/// Carry out one action of a reply. The reply is a model's text: only projects Cove knows, only documents inside them.
+fn perform(ui: &AppWindow, a: &assist::Act) {
+    use assist::Do;
+    match &a.what {
+        Do::New { name, task } => { end_call(ui); return open_new(ui, &name.chars().take(60).collect::<String>(), task); }
+        Do::Reopen(ids) => {
+            let w = with(|st| st.wins.closed()).into_iter().filter(|w| ids.contains(if w.id.is_empty() { &w.root } else { &w.id })).collect();
+            return reopen(ui, w);
         }
-        say(ui, &m);
+        _ => {}
     }
-    let t = text.to_lowercase();
-    let cont = p.sessions > 0 && router::wants_continue(&t);
-    say(ui, &format!("{} {}.", if cont { "Continuing" } else { "Opening" }, p.name));
-    launch_project(ui, i, if cont { Mode::ContinueWith(text) } else { Mode::New(Some(text)) });
+    let Some(i) = with(|st| st.find(a.root.trim_end_matches('/'))) else { return say(ui, "I could not tell which project that is. Try its name.") };
+    match &a.what {
+        Do::Task { task, cont } => deliver(ui, i, &a.label, task, *cont),
+        Do::Todo(t) => {
+            let (name, file) = with(|st| { let p = st.projects[i].clone(); (p.name, st.notes(&p.root).roadmap()) });
+            let Some(file) = file else { return say(ui, &format!("{name} has no notes in the vault to keep to-dos in.")) };
+            match info::add_todo(&file, t) {
+                Ok(()) => { with(|st| st.notes.clear()); refresh_project(ui); say(ui, &format!("Added to the to-dos of {name}.")); }
+                Err(e) => say(ui, &format!("Could not add it: {e}")),
+            }
+        }
+        Do::Open(o) => match o.as_str() {
+            "terminal" => open_session(ui, i, Mode::New(None)),
+            "page" => show_project(ui, i),
+            "editor" | "files" | "github" | "notes" => tool(ui, o, i),
+            file => {
+                let root = with(|st| st.projects[i].root.clone());
+                // links resolved first, so neither ../ nor a symlink leads out of the project
+                let f = Path::new(&root).join(file).canonicalize().ok().filter(|f| f.is_file() && assist::is_document(&f.to_string_lossy()) && Path::new(&root).canonicalize().is_ok_and(|r| f.starts_with(r)));
+                match f {
+                    Some(f) => report(ui, launch::system_open(&f.to_string_lossy()), file),
+                    None => say(ui, &format!("I could not find {file} in that project.")),
+                }
+            }
+        },
+        Do::New { .. } | Do::Reopen(_) => {}
+    }
+}
+
+/// A suggestion under a reply was picked, or its reply asked to run it at once.
+fn run_card(ui: &AppWindow, k: usize, n: usize) {
+    let Some((reply, a)) = with(|st| st.conv.msgs.get(k).map(|m| m.text.clone())).and_then(|r| assist::acts(&r).into_iter().nth(n).map(|a| (r, a))) else { return };
+    // used before: go to where the work is instead of sending it twice
+    if !with(|st| st.acted.insert((reply, n))) && matches!(a.what, assist::Do::Task { .. }) {
+        let open = with(|st| st.open_in(a.root.trim_end_matches('/')));
+        if open.iter().any(|x| x.window.as_deref().is_some_and(live::focus)) { return; }
+    }
+    perform(ui, &a);
+    show(ui);
+}
+
+/// A row's button: at the head of today's page, or a suggestion under a reply.
+fn row_act(ui: &AppWindow, key: i32) {
+    if key < page::ROWS { return run_card(ui, key as usize / 16, key as usize % 16); }
+    let Some(row) = with(|st| st.rows.get((key - page::ROWS) as usize).cloned()) else { return };
+    let start = |i: usize, text: &str, when: &str| {
+        let on = with(|st| { let root = st.projects[i].root.clone(); st.day.runs.iter().any(|r| r.end == 0 && r.root == root && r.text == text) });
+        if on { return tool(ui, "window", i); }
+        let when = if when.is_empty() { String::new() } else { format!(" (date: {when})") };
+        deliver(ui, i, text, &format!("Help me finish this task from my notes: \"{text}\"{when}. First read the project's notes, tell me briefly where it stands and what you suggest, and ask me before you start anything large or submit anything."), true)
+    };
+    match row {
+        page::Row::Due { i, text, when } => start(i, &text, &when),
+        page::Row::Todo { of: Some((i, text)), .. } => start(i, &text, ""),
+        page::Row::Ask(t) => { say_user(&t); chat_send(ui, &t); }
+        page::Row::Url(u) => if safe_url(&u) { let s = with(|st| st.s.clone()); report(ui, launch::browser(&s, &u), "the browser") },
+        page::Row::Look(i) => show_project(ui, i),
+        page::Row::Window(i) => tool(ui, "window", i),
+        page::Row::Reopen => { let w = with(|st| st.wins.last()); reopen(ui, w) }
+        page::Row::Todo { of: None, .. } | page::Row::Nothing => {}
+    }
+}
+
+/// The button of an agent's own line: to its terminal.
+fn run_act(ui: &AppWindow, key: i32) {
+    let Some(r) = with(|st| st.day.runs.get((key - page::RUNS).max(0) as usize).cloned()) else { return };
+    let win = with(|st| st.agents.iter().find(|a| a.pid == r.pid).and_then(|a| a.window.clone()));
+    if win.as_deref().is_some_and(live::focus) { return; }
+    match with(|st| st.find(&r.root)) { Some(i) => tool(ui, "window", i), None => say(ui, "I could not find its window.") }
+}
+
+fn page_menu(ui: &AppWindow, k: usize) {
+    let Some(key) = with(|st| st.menu.get(k).cloned()) else { return };
+    match key.as_str() {
+        "terminal" => chat_in_terminal(ui),
+        "project" => {
+            let first = with(|st| st.conv.msgs.iter().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default());
+            open_new(ui, "", &first);
+            ui.set_new_from_chat(true);
+        }
+        "new" => new_chat(ui),
+        "rename" | "delete" => {
+            ui.set_cm_id(ss(with(|st| st.conv.sid.clone()).unwrap_or_default()));
+            ui.set_cm_title(ui.get_heading());
+            ui.set_chat_dialog(ss(key));
+        }
+        a => if let Some(a) = a.strip_prefix("agent:") { ask_agent(ui, a) },
+    }
+}
+
+/// The same conversation, as a full session of its agent.
+fn chat_in_terminal(ui: &AppWindow) {
+    let Some(sid) = with(|st| st.conv.sid.clone()) else { return say(ui, "Ask something first, then open it in a terminal.") };
+    if with(|st| st.conv.pending.is_some()) { return say(ui, "Wait for the reply first."); }
+    let mut s = with(|st| st.s.clone());
+    s.agent = launch::chat_agent(&s).to_string();
+    report(ui, launch::agent(&s, &chat::chat_dir().to_string_lossy(), Mode::Resume(&sid)), "the terminal");
+}
+
+/// Another agent answers from here on, with the conversation so far.
+fn ask_agent(ui: &AppWindow, to: &str) {
+    let from = with(|st| launch::chat_agent(&st.s).to_string());
+    if to == from { return; }
+    if with(|st| st.conv.pending.is_some()) { return say(ui, "Wait for the reply first."); }
+    with(|st| { st.s.chat_agent = to.to_string(); save(st); });
+    agent_changed(&from);
+    refresh_settings(ui);
+    refresh_chats(ui);
+    sidebar(ui);
+    say(ui, &format!("{} answers from here on.", launch::label(to)));
+}
+
+/// The chat agent may have changed: its sessions are its own, so conversations are handed over with the next message.
+fn agent_changed(from: &str) {
+    with(|st| {
+        let to = launch::chat_agent(&st.s).to_string();
+        chat::set_agent(&to, &st.s.local_model);
+        if to == from { return; }
+        let from = launch::label(from);
+        for c in std::iter::once(&mut st.conv).chain(st.parked.as_mut()) {
+            if c.sid.take().is_some() { c.carry = Some(handover(&c.msgs, from)); }
+            c.facts_at = None;
+        }
+    });
+}
+
+/// Open closed agent windows again, each on the session it had.
+fn reopen(ui: &AppWindow, list: Vec<wins::Win>) {
+    let mut s = with(|st| st.s.clone());
+    let (mut done, mut gone) = (vec![], vec![]);
+    for w in list.into_iter().take(10) {
+        let name = launch::window_title(&w.root);
+        let dir = if Path::new(&w.cwd).is_dir() { &w.cwd } else { &w.root };
+        // Claude Code keeps no file for a session nothing was typed in: that one starts fresh
+        let kept = w.tool != "claude" || scan::claude_dir().join("projects").join(scan::encode(dir)).join(format!("{}.jsonl", w.id)).is_file();
+        let mode = if w.id.is_empty() { Mode::Continue } else if kept { Mode::Resume(&w.id) } else { Mode::New(None) };
+        s.agent = w.tool.clone();
+        if Path::new(dir).is_dir() && launch::agent(&s, dir, mode).is_ok() {
+            with(|st| st.wins.list.retain(|x| *x != w)); // it is listed again once it runs
+            done.push(name);
+        } else {
+            gone.push(name);
+        }
+    }
+    say(ui, &match (done.len(), gone.len()) {
+        (0, 0) => "No closed windows to reopen. I remember the agent terminals that were open while Cove was running.".to_string(),
+        (_, 0) => format!("Reopened {}.", done.join(", ")),
+        (0, _) => format!("Could not reopen {}.", gone.join(", ")),
+        _ => format!("Reopened {}. Could not reopen {}.", done.join(", "), gone.join(", ")),
+    });
 }
 
 fn open_new(ui: &AppWindow, name: &str, prompt: &str) {
@@ -1001,15 +1323,17 @@ fn create_project(ui: &AppWindow, name: &str, base: &str, prompt: &str) {
     ui.set_new_open(false);
     let s = with(|st| st.s.clone());
     if ui.get_new_from_chat() {
-        if let Some(sid) = with(|st| st.chat_sid.take()) {
+        if with(|st| st.conv.pending.is_some()) { ui.set_new_open(true); return ui.set_new_error(ss("Wait for the reply, then try again.")); }
+        if let Some(sid) = with(|st| st.conv.sid.take()) {
             // the idea chat moves into the new folder and continues there
             match chat::move_session(&sid, &path) {
                 Ok(()) => {
-                    report(ui, launch::terminal(&s, &path, Some(&launch::agent_cmd("claude", &Mode::Resume(&sid)))), "the terminal");
-                    clear_chat(ui);
+                    report(ui, launch::terminal(&s, &path, Some(&launch::agent_cmd_in("claude", &Mode::Resume(&sid), &[]))), "the terminal");
+                    if with(|st| st.conv.side) { go(ui, "today"); }
+                    refresh_chats(ui);
                     say(ui, &format!("Moved the chat into {name} and opened it there."));
                 }
-                Err(e) => { with(|st| st.chat_sid = Some(sid)); say(ui, &format!("Created {name}, but could not move the chat: {e}")); }
+                Err(e) => { with(|st| st.conv.sid = Some(sid)); say(ui, &format!("Created {name}, but could not move the chat: {e}")); }
             }
             return rescan(ui);
         }
@@ -1094,17 +1418,19 @@ fn tool(ui: &AppWindow, kind: &str, i: usize) {
             None => say(ui, &format!("{} has no GitHub remote.", p.name)),
         },
         "notes" => if let Some(d) = notes.dir { report(ui, launch::editor(&s, &d.to_string_lossy()), "the notes") },
+        "window" => { if !with(|st| st.open_in(&p.root)).iter().any(|a| a.window.as_deref().is_some_and(live::focus)) { say(ui, "I could not find its window."); } }
         "copy" => if !platform::copy(&p.root) { say(ui, "Could not reach the clipboard (install wl-clipboard or xclip).") },
         "pin" => {
             with(|st| {
                 if let Some(k) = st.s.pinned.iter().position(|r| *r == p.root) { st.s.pinned.remove(k); } else { st.s.pinned.insert(0, p.root.clone()); }
                 save(st);
             });
-            refresh_home(ui);
+            refresh(ui);
         }
         "hide" => {
             with(|st| { st.s.hidden.push(p.root.clone()); save(st); });
             rescan(ui);
+            if ui.get_page() == "project" { go(ui, "list"); }
             say(ui, &format!("Hid {}. Show it again in Settings.", p.name));
         }
         _ => {}
@@ -1113,33 +1439,35 @@ fn tool(ui: &AppWindow, kind: &str, i: usize) {
 
 // ---- Ctrl+K ------------------------------------------------------------------------
 
-/// Commands the palette offers: (title, words it also answers to, icon name, key).
-const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("What should I do next?", "plan suggest", "spark", "next"),
-    ("New project", "create make", "plus", "new"),
-    ("New chat", "ask talk", "chat", "chat"),
-    ("All projects", "list grid", "grid", "list"),
-    ("Activity", "stats heatmap", "chart", "activity"),
-    ("Settings", "preferences options", "sliders", "settings"),
-    ("Dark theme", "night", "moon", "theme:2"),
-    ("Light theme", "day", "sun", "theme:1"),
-    ("System theme", "auto", "sun", "theme:0"),
-    ("Show or hide the sidebar", "collapse expand", "sidebar", "side"),
-    ("Check for updates", "version upgrade", "refresh", "update"),
+/// Commands the palette offers: (title, words it also answers to, key).
+const COMMANDS: &[(&str, &str, &str)] = &[
+    ("What should I do next?", "plan suggest", "next"),
+    ("Reopen last windows", "restore closed terminals sessions", "reopen"),
+    ("New project", "create make", "new"),
+    ("New side chat", "ask", "chat"),
+    ("Call Cove", "talk voice speak conversation", "call"),
+    ("Today", "home general", "today"),
+    ("All projects", "list grid", "list"),
+    ("Activity", "stats heatmap", "activity"),
+    ("Settings", "preferences options", "settings"),
+    ("Dark theme", "night", "theme:2"),
+    ("Light theme", "day", "theme:1"),
+    ("Same theme as the system", "auto", "theme:0"),
+    ("Show or hide the sidebar", "collapse expand", "side"),
+    ("Check for updates", "version upgrade", "update"),
 ];
 
 /// Fill the palette for `q`: projects, then actions on the best one, commands, sessions where `q` was typed, chats.
 fn palette(ui: &AppWindow, q: &str) {
     let ql = q.trim().to_lowercase();
     if ql.is_empty() && find::stale() {
-        let ps = with(|st| st.projects.clone());
+        let ps = with(|st| st.visible());
         std::thread::spawn(move || find::refresh(&ps)); // sessions written since the last look
     }
     let mut rows: Vec<(PalRow, String)> = vec![];
-    let none = ProjectItem::default();
-    let pal = |kind: &str, title: String, sub: String, icon: &str, item: Option<ProjectItem>| PalRow { kind: ss(kind), title: ss(title), sub: ss(sub), icon: ss(icon), has_item: item.is_some(), item: item.unwrap_or_else(|| none.clone()) };
+    let pal = |kind: &str, title: String, sub: String| PalRow { kind: ss(kind), title: ss(title), sub: ss(sub) };
     with(|st| {
-        let mut ps: Vec<(u32, f64, usize)> = (0..st.projects.len())
+        let mut ps: Vec<(u32, f64, usize)> = st.order.iter().copied()
             .filter_map(|i| {
                 let p = &st.projects[i];
                 let sc = if ql.is_empty() { u32::from(p.sessions > 0) } else { find::score(&p.name.to_lowercase(), &ql) };
@@ -1148,46 +1476,54 @@ fn palette(ui: &AppWindow, q: &str) {
             .collect();
         ps.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
         for (_, _, i) in ps.iter().take(if ql.is_empty() { 4 } else { 6 }) {
-            let it = st.item(*i, 0);
-            let sub = [it.meta.to_string(), st.health.get(&st.projects[*i].root).and_then(|h| h.git.as_ref()).map(|g| if g.changed > 0 { format!("{} changed", g.changed) } else { String::new() }).unwrap_or_default()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
-            rows.push((pal("Project", it.name.to_string(), sub, "", Some(it)), format!("p:{i}")));
+            let it = st.item(*i);
+            let sub = [if it.used { it.when.to_string() } else { "Not started".into() }, it.note.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            rows.push((pal("Project", it.name.to_string(), sub), format!("p:{i}")));
         }
         if let (false, Some(&(_, _, i))) = (ql.is_empty(), ps.first()) {
             let name = st.projects[i].name.clone();
             let agent = launch::label(&st.s.agent).to_string();
-            if st.projects[i].sessions > 0 { rows.push((pal("Action", format!("Continue {name}"), format!("The last session, in {agent}"), "resume", None), format!("c:{i}"))); }
-            rows.push((pal("Action", format!("New session in {name}"), agent.clone(), "plus", None), format!("n:{i}")));
-            rows.push((pal("Action", format!("Terminal in {name}"), String::new(), "terminal", None), format!("t:{i}")));
-            rows.push((pal("Action", format!("Open {name} in the editor"), String::new(), "code", None), format!("e:{i}")));
+            if st.projects[i].sessions > 0 { rows.push((pal("Action", format!("Continue {name}"), format!("The last session, in {agent}")), format!("c:{i}"))); }
+            rows.push((pal("Action", format!("New session in {name}"), agent.clone()), format!("n:{i}")));
+            rows.push((pal("Action", format!("Terminal in {name}"), String::new()), format!("t:{i}")));
+            rows.push((pal("Action", format!("Open {name} in the editor"), String::new()), format!("e:{i}")));
         }
-        for (title, words, icon, key) in COMMANDS {
+        for (title, words, key) in COMMANDS {
             let hay = format!("{} {words}", title.to_lowercase());
             if ql.is_empty() && !matches!(*key, "next" | "new" | "chat" | "settings") { continue; }
             if !ql.is_empty() && find::score(&hay, &ql) == 0 { continue; }
-            rows.push((pal("Command", title.to_string(), String::new(), icon, None), format!("a:{key}")));
+            rows.push((pal("Command", title.to_string(), String::new()), format!("a:{key}")));
         }
         if !ql.is_empty() {
             for (bin, label) in launch::AGENTS.iter().filter(|a| a.0 != st.s.agent && launch::which(a.0).is_some()) {
                 if find::score(&format!("use {} agent", label.to_lowercase()), &ql) > 0 {
-                    rows.push((pal("Command", format!("Use {label}"), "Coding agent".into(), "terminal", None), format!("a:agent:{bin}")));
+                    rows.push((pal("Command", format!("Use {label}"), "Coding agent".into()), format!("a:agent:{bin}")));
                 }
             }
         }
     });
     for (doc, snip) in find::sessions(&ql, 6) {
         let Some(i) = with(|st| st.find(&doc.root)) else { continue };
-        let it = with(|st| st.item(i, 0));
-        rows.push((pal("Session", format!("{} · {}", it.name, scan::ago(doc.mtime)), snip, "", Some(it)), format!("s:{i}:{}", doc.id)));
+        let name = with(|st| st.projects[i].name.clone());
+        rows.push((pal("Session", format!("{name}, {}", day_word(doc.mtime)), snip), format!("s:{i}:{}", doc.id)));
     }
     if ql.chars().count() >= 2 {
         for (id, title, mt) in chat::list(200).into_iter().filter(|c| c.1.to_lowercase().contains(&ql)).take(4) {
-            rows.push((pal("Chat", title, scan::ago(mt), "chat", None), format!("h:{id}")));
+            rows.push((pal("Chat", title, day_word(mt)), format!("h:{id}")));
+        }
+    }
+    if !ql.is_empty() {
+        let hits: Vec<wins::Win> = with(|st| st.wins.closed()).into_iter().filter(|w| find::score(&format!("reopen closed window {}", launch::window_title(&w.root).to_lowercase()), &ql) > 0).take(3).collect();
+        for w in hits {
+            let title = with(|st| st.recent.iter().find(|s| s.id == w.id).map(|s| info::clip(&s.title, 80))).unwrap_or_default();
+            let sub = [format!("Closed {}", day_word(w.closed)), title].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            rows.push((pal("Window", format!("Reopen {}", launch::window_title(&w.root)), sub), format!("w:{}", if w.id.is_empty() { &w.root } else { &w.id })));
         }
     }
     rows.truncate(15);
     if !ql.is_empty() {
         // anything else is a question for the assistant
-        rows.push((pal("Ask", format!("Ask: {}", q.trim()), "Send it, as the ask bar does".into(), "chat", None), format!("q:{}", q.trim())));
+        rows.push((pal("Ask", format!("Ask: {}", q.trim()), "Sends it to the assistant".into()), format!("q:{}", q.trim())));
     }
     with(|st| st.pal_keys = rows.iter().map(|r| r.1.clone()).collect());
     ui.set_pal_rows(model(rows.into_iter().map(|r| r.0).collect()));
@@ -1208,22 +1544,26 @@ fn palette_run(ui: &AppWindow, k: usize) {
     let idx = |r: &str| r.parse::<usize>().ok().filter(|i| with(|st| *i < st.projects.len()));
     match kind {
         "p" => if let Some(i) = idx(rest) { show_project(ui, i) },
-        "c" => if let Some(i) = idx(rest) { launch_project(ui, i, Mode::Continue) },
+        "c" => if let Some(i) = idx(rest) { start_project(ui, i) },
         "n" => if let Some(i) = idx(rest) { launch_project(ui, i, Mode::New(None)) },
         "t" => if let Some(i) = idx(rest) { tool(ui, "terminal", i) },
         "e" => if let Some(i) = idx(rest) { tool(ui, "editor", i) },
         "s" => if let Some((i, id)) = rest.split_once(':').and_then(|(i, id)| Some((idx(i)?, id))) { launch_project(ui, i, Mode::Resume(id)) },
         "h" => open_chat(ui, rest),
-        "q" => ask(ui, rest),
+        "w" => { let w = with(|st| st.wins.closed()).into_iter().filter(|w| w.id == rest || (w.id.is_empty() && w.root == rest)).take(1).collect(); reopen(ui, w) }
+        "q" => submit(ui, rest),
         "a" => match rest {
             "next" => what_next(ui, "What should I do next?"),
+            "reopen" => { let w = with(|st| st.wins.last()); reopen(ui, w) }
             "new" => { open_new(ui, "", ""); }
-            "chat" => { clear_chat(ui); show_chat(ui); }
-            "list" => go(ui, "list", ""),
-            "activity" => go(ui, "activity", ""),
-            "settings" => go(ui, "settings", ""),
+            "chat" => new_chat(ui),
+            "call" => start_call(ui),
+            "list" => go(ui, "list"),
+            "activity" => go(ui, "activity"),
+            "settings" => go(ui, "settings"),
+            "today" => go(ui, "today"),
             "side" => ui.invoke_toggle_side(),
-            "update" => { go(ui, "settings", ""); ui.invoke_check_updates(); }
+            "update" => { go(ui, "settings"); ui.invoke_check_updates(); }
             r if r.starts_with("theme:") => ui.invoke_set_choice(ss("theme"), r[6..].parse().unwrap_or(0)),
             r if r.starts_with("agent:") => {
                 if with(|st| !st.choices.contains_key("agent")) { refresh_settings(ui); }
@@ -1237,48 +1577,75 @@ fn palette_run(ui: &AppWindow, k: usize) {
 
 // ---- what next ---------------------------------------------------------------------
 
-/// Ask the chat agent what to work on, with what Cove knows: recent sessions, git, to-dos, agents, deadlines.
+/// `question`, asked on today's page.
 fn what_next(ui: &AppWindow, question: &str) {
-    let ctx = with(next_context);
-    clear_chat(ui);
-    ui.set_mode(ss("chat"));
-    show_chat(ui);
+    go(ui, "today");
     say_user(question);
-    with(|st| st.carry = Some(ctx)); // sent ahead of the question, not shown
     chat_send(ui, question);
 }
 
-fn next_context(st: &mut State) -> String {
+/// What the assistant is told along with a message: all of it at first and every ten minutes, else what moves.
+fn facts(st: &mut State, full: bool) -> String {
     let now = chrono::Local::now();
-    let mut t = format!("Context from Cove, my project launcher. Use it; do not repeat it back.\nNow: {}.\n", now.format("%A %-d %B %Y, %H:%M"));
-    let running: Vec<String> = st.agents.iter().filter_map(|a| st.find(&a.root).map(|i| format!("{} ({}, {})", st.projects[i].name, launch::label(&a.tool), a.state))).collect();
-    if !running.is_empty() {
-        t += &format!("Agents running now: {}.\n", running.join(", "));
+    let mut t = if full { assist::RULES.to_string() } else { "Current facts from Cove. The rules and the project list from before still hold.\n".into() };
+    t += &format!("\nNow: {}.\n", now.format("%A %-d %B %Y, %H:%M"));
+    let open: Vec<String> = st.agents.iter().filter(|a| a.window.is_some() || a.term.is_some()).map(|a| {
+        let does = match a.state.as_str() { "working" => "working", "waiting" => "waiting for my answer", _ => "idle" };
+        let title = st.recent.iter().find(|s| s.id == a.session).map(|s| format!(", \"{}\"", info::clip(&s.title, 80))).unwrap_or_default();
+        format!("- {} ({}), {does}{title}\n", a.root, launch::label(&a.tool))
+    }).collect();
+    t += &if open.is_empty() { "No agent terminals are open.\n".to_string() } else { format!("Agent terminals open now (a task for one of these projects goes there):\n{}", open.concat()) };
+    let closed: Vec<String> = st.wins.closed().iter().take(8).map(|w| {
+        let title = st.recent.iter().find(|s| s.id == w.id).map(|s| format!(", \"{}\"", info::clip(&s.title, 60))).unwrap_or_default();
+        format!("- id {}: {}, {}{title}\n", if w.id.is_empty() { &w.root } else { &w.id }, w.root, if w.lost { "open at the last shutdown".to_string() } else { format!("closed {} {}", scan::ago(w.closed), when(w.closed)) })
+    }).collect();
+    if !closed.is_empty() { t += &format!("Closed windows, latest first:\n{}", closed.concat()); }
+    if !full { return t; }
+    if !st.before.is_empty() { t += &st.before; }
+    if let Some(d) = st.desk.take() {
+        let today = now.date_naive();
+        let due: Vec<String> = d.deadlines.iter().take(25).map(|x| {
+            let path = st.of_note(&x.source).map(|i| st.projects[i].root.clone()).unwrap_or_else(|| x.source.clone());
+            format!("- {} ({}): {} [{path}]\n", x.date.format("%a %-d %b"), day_tag(x.date, today), info::clip(&x.text, 200))
+        }).collect();
+        t += &if due.is_empty() { "No dated tasks in my notes.\n".to_string() } else { format!("Dated tasks from my notes, late and coming up:\n{}", due.concat()) };
+        if !d.daily.is_empty() { t += &format!("Today's to-do list: {}.\n", d.daily.iter().map(|x| info::clean_md(&x.1)).collect::<Vec<_>>().join("; ")); }
+        st.desk = Some(d);
     }
-    t += "Projects I worked on lately, newest first:\n";
-    let mut seen: Vec<String> = vec![];
-    for sess in st.recent.clone() {
-        if seen.len() >= 8 || seen.contains(&sess.root) { continue; }
-        let Some(i) = st.find(&sess.root) else { continue };
-        seen.push(sess.root.clone());
+    t += "My projects, last used first:\n";
+    let mut order = st.order.clone();
+    order.sort_by(|a, b| st.projects[*b].last.total_cmp(&st.projects[*a].last));
+    for (n, i) in order.into_iter().take(80).enumerate() {
         let p = st.projects[i].clone();
-        let n = st.notes(&p.root);
-        let h = st.health.get(&p.root).cloned().unwrap_or_default();
-        let mut line = format!("- {}: last session {}, \"{}\"", p.name, scan::ago(sess.mtime), info::clip(&sess.title, 120));
-        if let Some(g) = &h.git { line += &format!("; git {} with {} uncommitted, {} unpushed", g.branch, g.changed, g.ahead); }
-        if !h.servers.is_empty() { line += "; a dev server is running"; }
-        if h.restore { line += "; its environment needs restoring (REINSTALL.md)"; }
-        if !n.todo.is_empty() { line += &format!("; {} open to-dos, first: {}", n.todo.len(), n.todo.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")); }
+        let mut line = format!("- {} | {}", p.root, p.collection);
+        if n < 40 {
+            let notes = st.notes(&p.root);
+            if p.sessions > 0 { line += &format!(" | last session {}", scan::ago(p.last)); }
+            if let Some(s) = st.recent.iter().find(|s| s.root == p.root) { line += &format!(", \"{}\"", info::clip(&s.title, 80)); }
+            if !notes.desc.is_empty() { line += &format!(" | {}", info::clip(&notes.desc, 90)); }
+            if n < 12 {
+                if let Some(g) = st.health.get(&p.root).and_then(|h| h.git.as_ref()).filter(|g| g.changed + g.ahead > 0) { line += &format!(" | git: {} uncommitted, {} unpushed", g.changed, g.ahead); }
+                if !notes.todo.is_empty() { line += &format!(" | {} open to-dos, first: {}", notes.todo.len(), notes.todo.iter().take(2).map(|x| info::clip(x, 100)).collect::<Vec<_>>().join("; ")); }
+            }
+        }
         t += &line;
         t += "\n";
     }
-    if let Some(d) = &st.desk {
-        let today = now.date_naive();
-        let soon: Vec<String> = d.deadlines.iter().filter(|x| x.date >= today).take(6).map(|x| format!("{} {} ({})", x.date.format("%a %-d %b"), x.text, x.source)).collect();
-        if !soon.is_empty() { t += &format!("Deadlines coming up: {}.\n", soon.join("; ")); }
-        if !d.daily.is_empty() { t += &format!("Today's to-do list: {}.\n", d.daily.join("; ")); }
+    t
+}
+
+/// More on the project a message names: its to-dos, its session log and its documents. Reads files: off the UI thread.
+fn about(p: &Project, n: &info::Notes) -> String {
+    let mut t = format!("\nMore on {}, which I just named:\n", p.root);
+    if !n.desc.is_empty() { t += &format!("{}\n", n.desc); }
+    if !n.todo.is_empty() { t += &format!("Open to-dos ({} done): {}\n", n.done, n.todo.iter().take(15).cloned().collect::<Vec<_>>().join("; ")); }
+    if let Some(log) = n.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("sessions.md")).ok()) {
+        // the newest entry is at the top in some logs and at the end in others
+        let c: Vec<char> = log.chars().collect();
+        t += &if c.len() <= 4000 { format!("Session log:\n{log}\n") } else { format!("Session log, its start and its end:\n{}\n…\n{}\n", c[..2500].iter().collect::<String>(), c[c.len() - 1500..].iter().collect::<String>()) };
     }
-    t += "\nAnswer in a few short lines. When I ask what to do, name one to three concrete steps, each with its project, and say why.\n\nMy question: ";
+    let docs = assist::documents(&p.root, 25);
+    if !docs.is_empty() { t += &format!("Its documents, newest first: {}\n", docs.join(", ")); }
     t
 }
 
@@ -1289,34 +1656,50 @@ fn rescan(ui: &AppWindow) {
     let projects = scan::collect(&s);
     let vault_idx = info::vault_index(&s);
     with(|st| {
+        st.scan_gen += 1;
         st.colls = scan::collections(&st.s);
-        *st.roots.lock().unwrap() = projects.iter().map(|p| p.root.clone()).collect();
-        st.projects = projects;
-        st.vault_idx = vault_idx;
-        st.notes.clear();
-        st.art = info::art();
-        st.images.clear();
+        st.put_projects(projects, vault_idx);
     });
-    refresh_home(ui);
-    let page = ui.get_page().to_string();
-    if page == "list" || page == "settings" {
-        let nav = ui.get_nav().to_string();
-        if page == "settings" { go(ui, "settings", ""); } else if let Some(c) = nav.strip_prefix("coll:") { go(ui, "coll", c); } else { go(ui, "list", ""); }
-    }
+    if ui.get_page() == "settings" { refresh_settings(ui); }
+    refresh(ui);
+    refresh_project(ui);
+    load_recent(ui);
+}
+
+/// Read the latest sessions, off the UI thread, then fill what depends on them.
+fn load_recent(ui: &AppWindow) {
     let weak = ui.as_weak();
-    let projects = with(|st| st.projects.clone());
+    let (projects, gen) = with(|st| (st.visible(), st.scan_gen));
     std::thread::spawn(move || {
         let recent = scan::recent_sessions(&projects, 30);
-        let days = scan::day_counts(&projects);
-        let to_index = projects.clone();
-        std::thread::spawn(move || find::refresh(&to_index)); // Ctrl+K's session search
+        std::thread::spawn(move || find::refresh(&projects)); // Ctrl+K's session search
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            with(|st| { st.recent = recent; st.days = days; });
-            refresh_home(&ui);
+            if with(|st| st.scan_gen != gen) { return; } // the agent or the folders changed meanwhile
+            with(|st| st.recent = recent);
+            refresh(&ui);
             ui.set_loaded(true);
             load_activity(&ui);
             refresh_desk(&ui);
             refresh_chats(&ui);
+        });
+    });
+}
+
+/// Look for new sessions, projects and notes in the background, and show them if there are any.
+fn freshen(ui: &AppWindow) {
+    let (s, gen, old) = with(|st| { st.scan_at = std::time::Instant::now(); (st.s.clone(), st.scan_gen, st.visible()) });
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let projects = scan::collect(&s);
+        let vault_idx = info::vault_index(&s);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if with(|st| st.scan_gen != gen) { return; }
+            let changed = projects != old;
+            with(|st| st.put_projects(projects, vault_idx));
+            if !changed { return refresh_project(&ui); } // its notes may have changed
+            refresh(&ui);
+            refresh_project(&ui);
+            load_recent(&ui);
         });
     });
 }
@@ -1328,6 +1711,9 @@ fn window_focused(ui: &AppWindow) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--term") {
+        std::process::exit(term::run(&args[2..])); // an agent in its terminal window, see term.rs
+    }
     let listen_now = args.iter().any(|a| a == "--listen");
     let find_now = args.iter().any(|a| a == "--find"); // a desktop shortcut for Ctrl+K
     // a plain launch or a shortcut goes to the hub that is already open
@@ -1403,19 +1789,26 @@ fn main() {
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     let brief = if settings.mail { desk::cached_brief() } else { None };
     let roots = Arc::new(Mutex::new(vec![]));
+    let entries = std::rc::Rc::new(VecModel::default());
+    ui.set_entries(ModelRc::from(entries.clone()));
+    let at = std::time::Instant::now();
     ST.with(|s| *s.borrow_mut() = Some(State {
-        s: settings, projects: vec![], colls: vec![], vault_idx: vec![], notes: HashMap::new(), art: serde_json::Value::Null,
-        images: HashMap::new(), recent: vec![], days: HashMap::new(), agents: vec![], status: None, slots: vec![], cur: None,
-        cur_actions: vec![], last_page: "home".into(), msgs: vec![], notice: None, choices: HashMap::new(),
-        sys_dark: platform::system_dark().unwrap_or(true), roots: roots.clone(), act_started: false, prompts: HashMap::new(), usage: None, chat_sid: None, brief, desk: None, tween: slint::Timer::default(), mic: None, sys: None, speech: None, clips: Default::default(), voice_until: None, stopped: None, submit_timer: slint::Timer::default(), key: None, live: None, live_sent: 0, live_base: String::new(), voice_msg: false, talking: false, chats_all: false, carry: None, voice_wait: false, streaming: false,
-        health: HashMap::new(), remote: HashMap::new(), pal_keys: vec![], proj_raw: vec![], proj_roadmap: None, sizes: HashMap::new(),
+        s: settings, projects: vec![], order: vec![], scan_gen: 0, scan_at: at, colls: vec![], vault_idx: vec![], notes: HashMap::new(), recent: vec![],
+        agents: vec![], wins: wins::Wins::load(), wins_saved: at, status: None, slots: vec![], cur: None, cur_actions: vec![], notice: None, choices: HashMap::new(),
+        sys_dark: platform::system_dark().unwrap_or(true), roots: roots.clone(), act_at: None, usage: None, brief, desk: None,
+        mic: None, speech: None, clips: Default::default(), stopped: None, key: None, live: None,
+        live_base: String::new(), pressed: None, send_after: false, call: None, voice_wait: false, chats_all: false,
+        conv: Conv::default(), parked: None, gens: 0, queue: vec![], unsent: HashMap::new(), running: HashMap::new(),
+        day: Default::default(), kept: Default::default(), kept_at: at, past: None, before: String::new(), proj_from: 0, acted: Default::default(),
+        rows: vec![], cards: vec![], images: HashMap::new(), art: info::art(), load: None, shown: vec![], model: entries, menu: vec![], tabs: vec![], toast: slint::Timer::default(),
+        health: HashMap::new(), remote: HashMap::new(), pal_keys: vec![], links: vec![], proj_raw: vec![], proj_roadmap: None, sizes: HashMap::new(),
     }));
+    with(open_day);
     apply_theme(&ui);
     ui.global::<Theme>().set_mono(ss(platform::mono_font()));
     ui.set_side_collapsed(with(|st| st.s.sidebar_collapsed));
     ui.set_side_w(with(|st| st.s.sidebar_width).clamp(180.0, 420.0));
-    show_mail(&ui);
-    if with(|st| st.brief.as_ref().is_none_or(|b| chrono::Local::now().timestamp() - b.fetched > 3 * 3600)) { // the Refresh link fetches any time
+    if with(|st| st.brief.as_ref().is_none_or(|b| chrono::Local::now().timestamp() - b.fetched > 3 * 3600)) {
         fetch_mail(&ui);
     }
     rescan(&ui);
@@ -1439,47 +1832,40 @@ fn main() {
     // ---- callbacks
     let w = ui.as_weak();
     macro_rules! cb { ($name:ident, |$ui:ident $(, $a:ident : $t:ty)*| $body:expr) => {{ let w = w.clone(); ui.$name(move |$($a: $t),*| { if let Some($ui) = w.upgrade() { $body } }); }}; }
-    cb!(on_open, |ui, i: i32| launch_project(&ui, i as usize, Mode::New(None)));
-    cb!(on_continue_project, |ui, i: i32| launch_project(&ui, i as usize, Mode::Continue));
+    cb!(on_new_session, |ui, i: i32| launch_project(&ui, i as usize, Mode::New(None)));
+    cb!(on_start_project, |ui, i: i32| start_project(&ui, i as usize));
     cb!(on_show_project, |ui, i: i32| show_project(&ui, i as usize));
     cb!(on_resume, |ui, id: SharedString| if let Some(i) = with(|st| st.cur) { launch_project(&ui, i, Mode::Resume(&id)) });
-    cb!(on_continue_last, |ui| {
-        if let Some((i, id)) = with(|st| st.recent.first().cloned().and_then(|s| Some((st.find(&s.root)?, s.id)))) { launch_project(&ui, i, Mode::Resume(&id)) }
-    });
-    cb!(on_jump, |ui, k: i32| {
-        let a = with(|st| st.agents.get(k as usize).cloned());
-        if let Some(a) = a {
-            let jumped = a.window.as_deref().is_some_and(live::focus);
-            if !jumped { if let Some(i) = with(|st| st.find(&a.root)) { show_project(&ui, i) } }
+    cb!(on_go, |ui, page: SharedString| go(&ui, &page));
+    cb!(on_list_changed, |ui| show_list(&ui));
+    cb!(on_entry_line, |ui, k: i32| row_act(&ui, k));
+    cb!(on_entry_other, |ui, _k: i32| { with(|st| { for w in &mut st.wins.list { w.lost = false; } st.wins.save(); }); show(&ui); }); // only "Last windows" has a second button
+    cb!(on_entry_act, |ui, k: i32| run_act(&ui, k));
+    cb!(on_entry_tick, |ui, k: i32| {
+        let Some(page::Row::Todo { file, raw, .. }) = with(|st| st.rows.get((k - page::ROWS).max(0) as usize).cloned()) else { return };
+        match info::tick(&file, &raw) {
+            Ok(()) => { with(|st| st.notes.clear()); refresh_desk(&ui); }
+            Err(e) => say(&ui, &format!("Could not tick it off: {e}")),
         }
     });
-    cb!(on_go, |ui, page: SharedString, arg: SharedString| go(&ui, &page, &arg));
-    cb!(on_query_changed, |ui, q: SharedString| {
-        search(&ui, &q);
-        // a transcript Handy pasted after listening stopped: send it once it stops changing
-        if with(|st| st.voice_until.is_some_and(|t| std::time::Instant::now() < t)) && !q.trim().is_empty() {
-            let w = ui.as_weak();
-            with(|st| st.submit_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(900), move || {
-                if let Some(ui) = w.upgrade() {
-                    with(|st| { st.voice_until = None; st.voice_msg = true; });
-                    let q = ui.get_query();
-                    ui.invoke_submit(q);
-                }
-            }));
-        }
+    cb!(on_page_menu_pick, |ui, k: i32| page_menu(&ui, k.max(0) as usize));
+    cb!(on_page_back, |ui| {
+        let on = with(|st| st.past.as_ref().map_or(st.day.date.clone(), |d| d.date.clone()));
+        let Some(d) = day::Day::before(&on).and_then(|d| day::Day::load(&d)) else { return };
+        with(|st| { st.leave(); st.past = Some(d); });
+        ui.set_chat_id(ss(""));
+        ui.set_page(ss("chat"));
+        show(&ui);
     });
     cb!(on_submit, |ui, q: SharedString| {
-        with(|st| st.talking = std::mem::take(&mut st.voice_msg)); // typed messages are not read aloud
-        let text = q.trim().to_string();
-        if text.is_empty() {
-            if let Some((i, id)) = with(|st| st.recent.first().cloned().and_then(|s| Some((st.find(&s.root)?, s.id)))) { launch_project(&ui, i, Mode::Resume(&id)) }
+        // the last words are not in the box yet: it goes out when they are
+        if with(|st| { let on = st.live.is_some() && st.call.is_none(); st.send_after |= on; on }) {
+            if ui.get_listening() { talk_end(&ui); }
             return;
         }
-        // Enter always sends; a project opens only when picked from the suggestions (click, or arrows + Enter)
-        ui.set_query(ss(""));
-        search(&ui, "");
-        ask(&ui, &text);
+        submit(&ui, &q);
     });
+    cb!(on_resume_chip, |ui, i: i32, id: SharedString| launch_project(&ui, i as usize, Mode::Resume(&id)));
     cb!(on_open_slot, |ui, n: i32| {
         if let Some(i) = with(|st| st.slots.get(n as usize - 1).copied()) { show_project(&ui, i) }
     });
@@ -1489,6 +1875,7 @@ fn main() {
         if let Some((root, a)) = r { run_action(&ui, &root, &a) }
     });
     cb!(on_set_choice, |ui, key: SharedString, k: i32| {
+        let from = with(|st| launch::chat_agent(&st.s).to_string());
         let changed = with(|st| {
             let k = k as usize;
             match key.as_str() {
@@ -1512,33 +1899,18 @@ fn main() {
             save(st);
             true
         });
-        if changed { apply_theme(&ui); refresh_home(&ui); refresh_settings(&ui); }
+        if changed { apply_theme(&ui); refresh_settings(&ui); sidebar(&ui); }
         if changed && key == "agent" {
-            // sessions, activity, running agents and chats all come from the selected agent
-            with(|st| { st.act_started = false; st.agents.clear(); chat::set_agent(launch::chat_agent(&st.s), &st.s.local_model); });
-            clear_chat(&ui);
+            // sessions, activity and chats all come from the selected agent
+            with(|st| st.act_at = None);
+            if with(|st| st.conv.side) { go(&ui, "today"); }
+            agent_changed(&from);
             rescan(&ui);
         }
     });
-    cb!(on_chat_in_terminal, |ui| {
-        // the same conversation, as a full session of its agent
-        let Some(sid) = with(|st| st.chat_sid.clone()) else { return say(&ui, "Send a message first, then open it in the terminal.") };
-        let mut s = with(|st| st.s.clone());
-        s.agent = launch::chat_agent(&s).to_string();
-        report(&ui, launch::agent(&s, &chat::chat_dir().to_string_lossy(), Mode::Resume(&sid)), "the terminal");
-    });
     cb!(on_chat_switch, |ui, k: i32| {
         let list: Vec<&str> = with(|st| { let ca = launch::chat_agent(&st.s).to_string(); launch::CHAT_AGENTS.iter().copied().filter(|a| *a == ca || launch::which(a).is_some()).collect() });
-        let Some(&to) = list.get(k as usize) else { return };
-        let (from, sid) = with(|st| (launch::chat_agent(&st.s).to_string(), st.chat_sid.clone()));
-        if to == from { return; }
-        // read the conversation while the old agent is still the chat agent, then hand it over
-        let carry = sid.map(|id| chat::history(&id)).filter(|h| !h.is_empty()).map(|h| handover(&h, launch::label(&from)));
-        with(|st| { st.s.chat_agent = to.to_string(); save(st); chat::set_agent(launch::chat_agent(&st.s), &st.s.local_model); st.chat_sid = None; st.carry = carry.clone(); });
-        ui.set_chat_id(ss(""));
-        refresh_home(&ui);
-        refresh_chats(&ui);
-        say(&ui, &if carry.is_some() { format!("{} takes it from here, with this conversation.", launch::label(to)) } else { format!("Chat now uses {}.", launch::label(to)) });
+        if let Some(to) = list.get(k as usize) { ask_agent(&ui, to) }
     });
     cb!(on_check_updates, |ui| {
         ui.set_update_note(ss("Checking…"));
@@ -1580,112 +1952,70 @@ fn main() {
         refresh_settings(&ui);
     });
     cb!(on_set_vault, |ui, v: SharedString| {
-        let ok = v.is_empty() || Path::new(v.as_str()).is_dir();
-        if ok { with(|st| { st.s.vault = v.to_string(); save(st); }); rescan(&ui); }
+        let v = settings::expand(&v);
+        if !v.is_empty() && !Path::new(&v).is_dir() { return say(&ui, &format!("{v} is not a folder.")); }
+        with(|st| { st.s.vault = v.clone(); save(st); });
+        rescan(&ui);
+        say(&ui, &if v.is_empty() { "No notes vault now.".to_string() } else { format!("Notes come from {v}.") });
     });
-    cb!(on_add_scan, |ui, path: SharedString, coll: SharedString| {
-        let path = path.trim().trim_end_matches(['/', '\\']).to_string();
-        if !Path::new(&path).is_dir() { return say(&ui, &format!("{path} is not a folder.")); }
+    let w_scan = ui.as_weak();
+    ui.on_add_scan(move |path, coll| {
+        let Some(ui) = w_scan.upgrade() else { return false };
+        let path = settings::expand(&path).trim_end_matches(['/', '\\']).to_string();
+        if !Path::new(&path).is_dir() { say(&ui, &if path.is_empty() { "Type a folder's path first.".to_string() } else { format!("{path} is not a folder.") }); return false; }
         let coll = if coll.trim().is_empty() { Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("Projects".into()) } else { coll.trim().to_string() };
         with(|st| { if !st.s.scan_dirs.iter().any(|d| d.path == path) { st.s.scan_dirs.push(ScanDir { path, collection: coll, all: true }); save(st); } });
         rescan(&ui);
+        true
     });
     cb!(on_remove_scan, |ui, k: i32| { with(|st| { if (k as usize) < st.s.scan_dirs.len() { st.s.scan_dirs.remove(k as usize); save(st); } }); rescan(&ui); });
     cb!(on_unhide, |ui, k: i32| { with(|st| { if (k as usize) < st.s.hidden.len() { st.s.hidden.remove(k as usize); save(st); } }); rescan(&ui); });
     cb!(on_create_project, |ui, n: SharedString, l: SharedString, p: SharedString| create_project(&ui, &n, &l, &p));
     cb!(on_notice_go, |ui| { ui.set_notice_open(false); if let Some(f) = with(|st| st.notice.take()) { f() } });
-    cb!(on_mic, |ui| {
-        if asr::installed().is_some() {
-            let on = !ui.get_listening();
-            if on {
-                let base = ui.get_query().to_string();
-                with(|st| {
-                    hush(st);
-                    st.live = asr::Live::start();
-                    st.live_sent = 0;
-                    st.live_base = base;
-                    st.mic = st.live.as_ref().and_then(|_| mic::Mic::open());
-                    if st.s.talkback { speech::preload_voice(&voice(st)); } // the reply will be read aloud: get the voice ready while they speak
-                });
-                ui.set_listening(with(|st| st.live.is_some()));
-                ui.invoke_focus_input();
-            } else {
-                finish_live(&ui);
-            }
-            return;
-        }
-        if launch::which("handy").is_none() { return say(&ui, "Voice input needs Handy (handy.computer)."); }
-        let on = !ui.get_listening();
-        // Handy only has a toggle, so the hub can drift out of step with it (a press it queued while
-        // transcribing, or listening given up here but not there). Starting cancels first, so the toggle always
-        // starts a recording; except just after a stop, while Handy may still be typing the transcript.
-        let fresh = with(|st| st.stopped.is_some_and(|t| t.elapsed() < Duration::from_secs(4)));
-        handy(if on && !fresh { &["--cancel", "--toggle-transcription"] } else { &["--toggle-transcription"] }); // Handy types into the focused field
-        // the orb listens along: a loudness meter only, open while Handy records
-        ui.set_listening(on);
-        with(|st| {
-            st.mic = if on { mic::Mic::open() } else { None };
-            hush(st); // talking over it: stop speaking
-            st.voice_until = (!on && st.s.auto_send).then(|| std::time::Instant::now() + Duration::from_secs(12));
-            if !on { st.stopped = Some(std::time::Instant::now()); }
-        });
-        if on { ui.invoke_focus_input(); }
+    cb!(on_mic, |ui| if ui.get_listening() { talk_end(&ui) } else { talk(&ui) });
+    cb!(on_mic_down, |ui| {
+        if ui.get_listening() { return talk_end(&ui); }
+        talk(&ui);
+        with(|st| st.pressed = Some(std::time::Instant::now()));
     });
+    // held: letting go ends it. A short press stays on, for free hands, until the next one.
+    cb!(on_mic_up, |ui| if with(|st| st.pressed.take()).is_some_and(|t| t.elapsed() > Duration::from_millis(350)) && ui.get_listening() { talk_end(&ui) });
+    cb!(on_call, |ui| start_call(&ui));
+    cb!(on_hang_up, |ui| end_call(&ui));
+    cb!(on_call_mute, |ui| ui.set_call_muted(with(|st| st.call.as_mut().is_some_and(|c| { c.muted = !c.muted; c.muted }))));
+    cb!(on_call_break, |_ui| with(|st| { hush(st); if let Some(c) = &mut st.call { c.spoke = std::time::Instant::now(); } }));
     ui.on_printable(|t| { let mut c = t.chars(); matches!((c.next(), c.next()), (Some(ch), None) if !ch.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&ch)) });
     ui.on_quit(|| { let _ = slint::quit_event_loop(); });
-    cb!(on_resume_in, |ui, i: i32, id: SharedString| launch_project(&ui, i as usize, Mode::Resume(&id)));
-    cb!(on_desk_open, |ui, r: DeskRow| {
-        if safe_url(&r.url) {
-            let s = with(|st| st.s.clone());
-            report(&ui, launch::browser(&s, &r.url), "the browser");
-        } else if r.idx >= 0 {
-            show_project(&ui, r.idx as usize);
-        }
-    });
-    cb!(on_refresh_mail, |ui| fetch_mail(&ui));
-    cb!(on_summon, |ui| {
-        go(&ui, "home", "");
-        ui.invoke_scroll_section(ss("home"));
-        ui.invoke_focus_input();
-        ui.invoke_mic();
-    });
-    cb!(on_make_project, |ui| {
-        let first = with(|st| st.msgs.iter().find(|m| m.1).map(|m| m.0.clone()).unwrap_or_default());
-        open_new(&ui, "", &first);
-        ui.set_new_from_chat(true);
-    });
-    cb!(on_clear_chat, |ui| clear_chat(&ui));
-    // a message's speaker button: read it aloud, or stop the reading
+    // a reply's speaker button: read it aloud, or stop the reading
     cb!(on_read_aloud, |ui, t: SharedString| if with(|st| st.speech.is_some() || !st.clips.is_empty()) { with(hush) } else { speak(&ui, t.to_string()) });
+    cb!(on_hush, |_ui| with(hush));
     cb!(on_toggle_chats, |ui| { with(|st| st.chats_all = !st.chats_all); refresh_chats(&ui); });
     cb!(on_copy_text, |ui, t: SharedString| if !platform::copy(&t) { say(&ui, "Could not reach the clipboard (install wl-clipboard or xclip).") });
     cb!(on_open_link, |ui, u: SharedString| if safe_url(&u) { let s = with(|st| st.s.clone()); report(&ui, launch::browser(&s, &u), "the browser"); });
     cb!(on_rename_chat, |ui, id: SharedString, name: SharedString| {
         match chat::rename(&id, &name) { Ok(()) => refresh_chats(&ui), Err(e) => say(&ui, &format!("Could not rename the chat: {e}")) }
     });
-    cb!(on_chat_menu, |ui, what: SharedString, id: SharedString| if what == "delete" {
-        match chat::delete(&id) {
-            Ok(()) => {
-                if ui.get_chat_id() == id { clear_chat(&ui); }
-                refresh_chats(&ui);
-            }
-            Err(e) => say(&ui, &format!("Could not delete the chat: {e}")),
+    cb!(on_delete_chat, |ui, id: SharedString| match chat::delete(&id) {
+        Ok(()) => {
+            let shown = with(|st| st.conv.sid.as_deref() == Some(&*id));
+            if shown && with(|st| st.conv.side) { go(&ui, "today"); }
+            refresh_chats(&ui);
         }
+        Err(e) => say(&ui, &format!("Could not delete the chat: {e}")),
     });
     cb!(on_set_flag, |ui, key: SharedString, on: bool| {
-        with(|st| { match key.as_str() { "talkback" => st.s.talkback = on, "auto-send" => st.s.auto_send = on, "auto-update" => st.s.auto_update = on, "mail" => { st.s.mail = on; if !on { st.brief = None; } } "titles" => st.s.window_titles = on, "notify" => st.s.notify = on, _ => return } save(st); });
-        if !on && key == "talkback" { with(hush); }
-        if key == "mail" { if on { fetch_mail(&ui); } else { show_desk(&ui); } }
+        with(|st| { match key.as_str() { "auto-update" => st.s.auto_update = on, "mail" => { st.s.mail = on; if !on { st.brief = None; } } "titles" => st.s.window_titles = on, "notify" => st.s.notify = on, _ => return } save(st); });
+        if key == "mail" && on { fetch_mail(&ui); }
         refresh_settings(&ui);
     });
     cb!(on_set_chat_dir, |ui, t: SharedString| {
-        let t = t.trim();
-        let path = match t.strip_prefix("~/") { Some(r) => dirs::home_dir().unwrap_or_default().join(r).to_string_lossy().into_owned(), None => t.to_string() };
+        let path = settings::expand(&t);
         if !path.is_empty() && !Path::new(&path).is_absolute() { return say(&ui, "Give the chat folder as a full path, e.g. ~/Chats."); }
         if !path.is_empty() { if let Err(e) = std::fs::create_dir_all(&path) { return say(&ui, &format!("Could not use {path}: {e}")); } }
         with(|st| { st.s.chat_dir = path.clone(); save(st); });
         chat::set_dir(&path);
-        clear_chat(&ui);
+        // sessions stay in the old folder: today's conversation starts one in the new folder, with what was said
+        with(|st| { st.leave(); let c = &mut st.conv; if c.sid.take().is_some() { c.carry = Some(handover(&c.msgs, "you")); } c.facts_at = None; });
         refresh_chats(&ui);
         refresh_settings(&ui);
         rescan(&ui); // the chat folder is never listed as a project
@@ -1693,8 +2023,7 @@ fn main() {
     cb!(on_test_voice, |ui| speak(&ui, "Hi. This is how I sound when I read your replies aloud.".into()));
     cb!(on_pal_changed, |ui, q: SharedString| palette(&ui, &q));
     cb!(on_pal_run, |ui, k: i32| palette_run(&ui, k.max(0) as usize));
-    cb!(on_what_next, |ui| what_next(&ui, "What should I do next?"));
-    cb!(on_open_url, |ui, u: SharedString| if trusted_url(&u) { let s = with(|st| st.s.clone()); report(&ui, launch::browser(&s, &u), "the browser"); });
+    cb!(on_open_url, |ui, k: i32| if let Some(u) = with(|st| st.links.get(k.max(0) as usize).cloned()).filter(|u| trusted_url(u)) { let s = with(|st| st.s.clone()); report(&ui, launch::browser(&s, &u), "the browser"); });
     cb!(on_tick_todo, |ui, k: i32| {
         let (file, raw) = with(|st| (st.proj_roadmap.clone(), st.proj_raw.get(k.max(0) as usize).cloned()));
         let (Some(file), Some(raw)) = (file, raw) else { return };
@@ -1710,6 +2039,7 @@ fn main() {
             Err(e) => say(&ui, &format!("Could not add it: {e}")),
         }
     });
+    cb!(on_new_project, |ui| open_new(&ui, "", ""));
     cb!(on_restore_project, |ui| {
         let Some(i) = with(|st| st.cur) else { return };
         let (s, root) = with(|st| (st.s.clone(), st.projects[i].root.clone()));
@@ -1717,16 +2047,7 @@ fn main() {
         report(&ui, launch::agent(&s, &root, Mode::New(Some(prompt))), "the terminal");
     });
     cb!(on_open_chat, |ui, id: SharedString| open_chat(&ui, &id));
-    cb!(on_new_chat, |ui| { clear_chat(&ui); show_chat(&ui); });
-    cb!(on_mode_changed, |ui, m: SharedString| {
-        ui.set_query(ss(""));
-        ui.set_suggest(model(vec![]));
-        if m != "chat" { return go(&ui, "home", ""); }
-        // Chat picks up the last conversation, so it is one click (or Ctrl+2) back to where you were
-        let latest = (ui.get_chat_id().is_empty()).then(|| chat::list(1).into_iter().next()).flatten();
-        match latest { Some((id, _, _)) => open_chat(&ui, &id), None => show_chat(&ui) }
-    });
-    cb!(on_scroll_to, |ui, y: f32| scroll_to(&ui, y));
+    cb!(on_new_chat, |ui| new_chat(&ui));
     cb!(on_toggle_side, |ui| {
         let c = with(|st| { st.s.sidebar_collapsed = !st.s.sidebar_collapsed; let _ = st.s.save(); st.s.sidebar_collapsed });
         ui.set_side_collapsed(c);
@@ -1738,17 +2059,14 @@ fn main() {
     let roots_git = roots.clone();
     std::thread::spawn(move || {
         let mut watcher = live::Watcher::new();
-        let mut sys = sysinfo::System::new().ok();
         let mut tracker = notify::Tracker::default();
+        let mut sys = sysinfo::System::new().ok();
         let started = std::time::Instant::now();
         let (mut servers, mut containers) = (HashMap::new(), HashMap::new());
         for tick in 0u64.. {
-            let load = sys.as_mut().map(|s| {
-                s.refresh_cpu_usage();
-                s.refresh_memory();
-                (s.global_cpu_usage(), s.used_memory(), s.total_memory())
-            });
+            let load = sys.as_mut().map(|s| { s.refresh_cpu_usage(); s.refresh_memory(); (s.global_cpu_usage(), s.used_memory(), s.total_memory()) });
             let roots_now = roots.lock().unwrap().clone();
+            let sees = watcher.is_some() && !roots_now.is_empty(); // else "no agents" only means it cannot look
             let (agents, status) = watcher.as_mut().map(|w| w.scan(&roots_now, &home)).unwrap_or_else(|| (vec![], live::bloom_status()));
             // what runs from each project: servers every 15 s, containers every 30 s
             if tick % 3 == 0 { if let Some(w) = &watcher { servers = health::servers(w.system(), &roots_now, &home); } }
@@ -1773,20 +2091,24 @@ fn main() {
                     }
                     any
                 });
+                with(|st| if sees && (st.wins.update(now() as f64, &agents) || st.wins_saved.elapsed() > Duration::from_secs(60)) {
+                    st.wins.save();
+                    st.wins_saved = std::time::Instant::now();
+                });
+                if sees { track(&ui, &agents); }
                 for (a, e) in events { agent_event(&a, e); }
+                turn_page(&ui);
                 let (changed, theme_changed) = with(|st| {
-                    let agents: Vec<live::Agent> = agents.into_iter().filter(|a| a.tool == st.s.agent).collect(); // the selected agent only
                     let ch = st.agents != agents;
                     let tc = dark.is_some_and(|d| d != st.sys_dark);
                     if let Some(d) = dark { st.sys_dark = d; }
                     st.agents = agents;
                     st.status = status;
-                    st.sys = load;
+                    st.load = load;
                     (ch, tc)
                 });
-                show_stats(&ui);
                 if theme_changed { apply_theme(&ui); }
-                if changed || ran { refresh_home(&ui); } else { refresh_home_facts(&ui); }
+                if changed || ran { refresh(&ui); } else { usage(&ui); show(&ui); }
             }).is_err() { break; }
             std::thread::sleep(Duration::from_secs(5));
         }
@@ -1807,82 +2129,79 @@ fn main() {
                     }
                     any
                 });
-                if changed { refresh_home(&ui); show_desk(&ui); }
+                if changed { refresh(&ui); }
             }).is_err() { break; }
         }
         std::thread::sleep(Duration::from_secs(if roots_now.is_empty() { 2 } else { 60 }));
     });
 
-    // ---- the live-mark clock: 20 fps, only while an agent works or waits and the window has focus
-    // ---- the desk clock: 60 fps while the orb is on screen and the window has focus; otherwise nothing runs
-    let anim = slint::Timer::default();
+    // ---- voice and the orb: the listen key, words as they are heard, the pieces of a reply as they are spoken.
+    // The orb is drawn 30 times a second while something moves it, 15 while it drifts for a while after, then it rests
+    // and costs nothing; in a call it never rests.
+    let tick = slint::Timer::default();
     let w3 = ui.as_weak();
-    // Frames are drawn only while the desk is on screen and the window has focus: 30 fps while the pointer
-    // moves, the mic is open or the blob is still easing; 20 fps of slow drift for 12 s after the last
-    // interaction; then it rests on its last frame and costs nothing.
+    let start = std::time::Instant::now();
+    let (mut quiet_since, mut had_focus, mut poke, mut drawn, mut n, mut busy, mut seen) = (start, false, start, start, 0u32, true, (0.0f32, 0.0f32, String::new()));
     let mut globe = orb::Orb::new(2400);
-    let mut last = std::time::Instant::now();
-    let mut poke = last;
-    let mut quiet_since = last;
-    let (mut tick, mut busy, mut seen, mut ptr) = (0u32, false, (false, -1.0f32, SharedString::new()), (0.0f32, 0.0f32));
-    let draw = |ui: &AppWindow, globe: &orb::Orb| ui.set_orb_frame(globe.frame((420.0 * ui.window().scale_factor()).round() as u32));
-    draw(&ui, &globe); // a still first frame, even before the window has focus
-    anim.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+    tick.start(slint::TimerMode::Repeated, Duration::from_millis(33), move || {
         let Some(ui) = w3.upgrade() else { return };
-        key_released(&ui);
-        live_tick(&ui);
         let now = std::time::Instant::now();
-        tick = tick.wrapping_add(1);
+        key_released(&ui);
+        if ui.get_in_call() { call_tick(&ui) } else { live_tick(&ui) }
         let focused = window_focused(&ui);
-        let state = (focused, ui.get_dock_raw(), ui.get_query());
-        if state != seen { poke = now; seen = state; } // focus, scroll or typing wakes it
-        let listening = ui.get_listening();
-        let (voice, speaking) = with(|st| {
-            if st.speech.as_mut().is_some_and(|s| s.done()) { st.speech = None; }
-            if st.speech.is_none() { if let Some(c) = st.clips.pop_front() { st.speech = speech::play(c); st.voice_wait = false; } }
-            if ui.get_voice_wait() != st.voice_wait { ui.set_voice_wait(st.voice_wait); }
-            if ui.get_ears_loading() != asr::loading() { ui.set_ears_loading(asr::loading()); }
-            let talk = st.speech.as_ref().map(|s| s.level());
-            (st.mic.as_ref().map(|m| m.level()).unwrap_or(0.0).max(talk.unwrap_or(0.0)), talk.is_some())
-        });
-        if listening {
-            // the meter closes the mic itself after 2 min of quiet (Handy may have been stopped elsewhere)
-            if voice > 0.05 { quiet_since = now; }
-            if now.duration_since(quiet_since).as_secs() >= 120 {
-                if with(|st| st.live.is_some()) { finish_live(&ui) } else { ui.set_listening(false); with(|st| st.mic = None); handy(&["--cancel"]); }
-            }
+        if focused && !had_focus {
+            poke = now;
+            if with(|st| st.scan_at.elapsed() > Duration::from_secs(5)) { freshen(&ui); } // back from a terminal: show what happened there
         }
-        if (ui.get_dock_raw() >= 1.0 && ui.get_page() != "chat") || !focused { last = now; return; }
-        let hover = ui.get_orb_hover();
-        let p = (ui.get_orb_mx(), ui.get_orb_my());
-        let moving = (hover && p != ptr) || ui.get_orb_down();
-        ptr = p;
-        if moving || listening || speaking { poke = now; }
+        had_focus = focused;
+        let (listening, calling) = (ui.get_listening(), ui.get_in_call());
+        let (heard, spoken, speaking, wait) = with(|st| {
+            if st.speech.as_mut().is_some_and(|s| s.done()) { st.speech = None; }
+            if st.speech.is_none() && !listening { if let Some(c) = st.clips.pop_front() { st.speech = speech::play(c); st.voice_wait = false; } }
+            (st.mic.as_ref().map(|m| m.level()).unwrap_or(0.0), st.speech.as_ref().map_or(0.0, |s| s.level()), st.speech.is_some(), st.voice_wait)
+        });
+        if ui.get_voice_wait() != wait { ui.set_voice_wait(wait); }
+        if ui.get_speaking() != speaking { ui.set_speaking(speaking); }
+        if listening {
+            ui.set_level(heard);
+            // the meter closes the mic itself after 2 min of quiet (Handy may have been stopped elsewhere)
+            if heard > 0.05 { quiet_since = now; }
+            if quiet_since.elapsed().as_secs() >= 120 { talk_end(&ui); }
+        } else {
+            quiet_since = now;
+        }
+        n = n.wrapping_add(1);
+        if !calling && !(ui.get_orb_shown() && focused) { drawn = now; return; }
+        let o = ui.global::<Pointer>();
+        let (px, py, over, down) = (o.get_x(), o.get_y(), o.get_over(), o.get_down());
+        let voice = if speaking { spoken } else if listening || calling && !ui.get_call_muted() { heard } else { 0.0 };
+        let think = with(|st| st.conv.pending.is_some()) && !speaking;
+        let q = ui.get_query().to_string();
+        if (px, py) != (seen.0, seen.1) && over || down || listening || speaking || think || q != seen.2 { poke = now; }
+        seen = (px, py, q);
         let idle = now.duration_since(poke).as_secs_f32();
-        let active = listening || speaking || busy || idle < 0.3;
-        let due = (active && tick % 2 == 0) || (idle < 12.0 && tick % 3 == 0); // 30 fps active, 20 fps drift
-        if !due { return; }
-        let dt = now.duration_since(last).as_secs_f32().min(0.1);
-        last = now;
-        let th = ui.global::<Theme>();
-        th.set_phase(th.get_phase() + dt);
-        let down = ui.get_orb_down();
-        let (r, g, b) = launch::agent_color(&with(|st| st.s.agent.clone()));
-        globe.tint = [r, g, b].map(|c| 0.55 + 0.45 * c as f32 / 255.0); // mostly white, leaning to the agent's colour
-        busy = globe.step(&orb::Input { dt, pointer: hover.then_some(p), voice, down });
-        draw(&ui, &globe);
+        if !(calling || busy || idle < 0.3 || idle < 12.0 && n.is_multiple_of(2)) { return; }
+        let dt = now.duration_since(drawn).as_secs_f32();
+        drawn = now;
+        busy = globe.step(&orb::Input { dt, pointer: over.then_some((px, py)), voice, think, down });
+        let (r, g, b) = launch::agent_color(&with(|st| if calling { launch::chat_agent(&st.s).to_string() } else { st.s.agent.clone() }));
+        // light grains on the dark page, dark ones on the light page, leaning to the agent's colour
+        let dark = ui.global::<Theme>().get_dark();
+        globe.tint = [r, g, b].map(|c| c as f32 / 255.0).map(|c| if dark { 0.55 + 0.45 * c } else { 0.08 + 0.55 * c });
+        globe.folds = if calling { 0.13 } else { 0.30 };
+        o.set_orb(globe.frame((if calling { 520.0 } else { 340.0 } * ui.window().scale_factor()).round() as u32));
     });
-    // notifications, weather, deadlines: every minute
+    // sessions, notes, deadlines: every minute
     let desk_timer = slint::Timer::default();
     let w4 = ui.as_weak();
-    desk_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), move || { if let Some(ui) = w4.upgrade() { refresh_desk(&ui) } });
+    desk_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), move || { if let Some(ui) = w4.upgrade() { freshen(&ui); refresh_desk(&ui) } });
 
     // --page settings | --project <root> | --search <text>: open straight on a page (for checks)
     for k in 1..args.len().saturating_sub(1) {
         match args[k].as_str() {
-            "--page" => go(&ui, &args[k + 1], ""),
+            "--page" => go(&ui, &args[k + 1]),
             "--project" => if let Some(i) = with(|st| st.find(&args[k + 1])) { show_project(&ui, i) },
-            "--search" => { ui.set_query(ss(&args[k + 1])); search(&ui, &args[k + 1]); }
+            "--search" => { go(&ui, "list"); ui.set_filter(ss(&args[k + 1])); show_list(&ui); }
             "--say" => say(&ui, &args[k + 1]),
             "--new" => open_new(&ui, &args[k + 1], ""),
             _ => {}
@@ -1911,26 +2230,18 @@ fn main() {
     ui.run().expect("event loop");
 }
 
-/// Sidebar usage meters from Bloom's limits, hidden when Bloom is not running.
-fn set_usage(ui: &AppWindow, status: &Option<serde_json::Value>) {
+/// Claude's plan limits in the sidebar, from Bloom; hidden when Bloom is not running or another agent is in use.
+fn usage(ui: &AppWindow) {
+    let status = with(|st| st.status.clone().filter(|_| st.s.agent == "claude"));
     let lim = status.as_ref().map(|s| &s["limits"]).filter(|l| l.is_object());
     ui.set_has_usage(lim.is_some());
     let Some(lim) = lim else { return };
-    let part = |k: &str| (lim[k]["used"].as_f64().unwrap_or(0.0) as f32 / 100.0, lim[k]["resets_at"].as_f64().map(|t| format!("Resets {}", when(t))).unwrap_or_default());
-    let (f, fnote) = part("five_hour");
-    let (w, wnote) = part("seven_day");
-    ui.set_usage_five(f);
-    ui.set_usage_five_note(ss(fnote));
-    ui.set_usage_week(w);
-    ui.set_usage_week_note(ss(wnote));
-    ui.set_usage_model(ss(lim["model"].as_str().unwrap_or("")));
-}
-
-/// Usage numbers move every poll; only the sidebar meters change.
-fn refresh_home_facts(ui: &AppWindow) {
-    refresh_head(ui);
-    let status = with(|st| st.status.clone().filter(|_| st.s.agent == "claude"));
-    set_usage(ui, &status);
+    let part = |k: &str| (lim[k]["used"].as_f64().unwrap_or(0.0), lim[k]["resets_at"].as_f64().map(when).unwrap_or_default());
+    let ((f, fr), (w, wr)) = (part("five_hour"), part("seven_day"));
+    ui.set_usage_five(ss(if f >= 50.0 && !fr.is_empty() { format!("{f:.0}% until {fr}") } else { format!("{f:.0}%") }));
+    ui.set_usage_week(ss(if w >= 80.0 && !wr.is_empty() { format!("{w:.0}% until {wr}") } else { format!("{w:.0}%") }));
+    ui.set_usage_high(f >= 85.0);
+    ui.set_usage_tip(ss(format!("Plan limits used: {f:.0}% of 5 hours, {w:.0}% of this week")));
 }
 
 // ---- activity ---------------------------------------------------------------
@@ -1956,6 +2267,10 @@ fn thousands(n: u64) -> String {
     out
 }
 
+fn count(n: u64, w: &str) -> String {
+    format!("{} {w}{}", thousands(n), if n == 1 { "" } else { "s" })
+}
+
 fn short(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -1966,14 +2281,14 @@ fn short(n: u64) -> String {
 
 /// Fill the Activity page. Session logs and GitHub load on their own threads; each fills its part when ready.
 fn load_activity(ui: &AppWindow) {
-    if with(|st| std::mem::replace(&mut st.act_started, true)) {
+    if with(|st| st.act_at.is_some_and(|t| t.elapsed() < Duration::from_secs(300))) {
         return;
     }
-    let projects = with(|st| st.projects.clone());
+    let (projects, gen) = with(|st| { st.act_at = Some(std::time::Instant::now()); (st.visible(), st.scan_gen) });
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let a = activity::load(&projects);
-        let _ = weak.upgrade_in_event_loop(move |ui| show_activity(&ui, a));
+        let _ = weak.upgrade_in_event_loop(move |ui| if with(|st| st.scan_gen == gen) { show_activity(&ui, a) } else { with(|st| st.act_at = None); load_activity(&ui) });
     });
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -1983,9 +2298,7 @@ fn load_activity(ui: &AppWindow) {
             match r {
                 Ok((login, days)) => {
                     let s = activity::summary(&days, today);
-                    ui.set_gh_title(ss(if login.is_empty() { "GitHub".into() } else { format!("GitHub · {login}") }));
-                    ui.set_gh_sub(ss(format!("{} contributions in the last year", thousands(s.total))));
-                    let idle = match s.best { Some((d, n)) => format!("Busiest: {} · {n}", d.format("%a %-d %b")), None => "No contributions yet".into() };
+                    let idle = format!("{} in the last year{}", count(s.total, "contribution"), if login.is_empty() { String::new() } else { format!(" by {login}") });
                     ui.set_gh_heat(heat(activity::year_grid(&days, "contribution", today), idle));
                     ui.set_gh_note(ss(""));
                 }
@@ -1996,26 +2309,19 @@ fn load_activity(ui: &AppWindow) {
 }
 
 fn show_activity(ui: &AppWindow, a: activity::Activity) {
-    with(|st| {
-        st.prompts = a.days.clone();
-        st.usage = Some(a.projects.iter().map(|(r, p, t)| (r.clone(), (*p, *t))).collect());
-    });
-    show_health(ui); // the project page's "Last 90 days" cell
+    with(|st| st.usage = Some(a.projects.iter().map(|(r, p, t)| (r.clone(), (*p, *t))).collect()));
+    show_health(ui); // the project page's "Last 90 days"
     let today = chrono::Local::now().date_naive();
     let s = activity::summary(&a.days, today);
-    let best = s.best.map(|(d, n)| format!("{} · {n}", d.format("%-d %b"))).unwrap_or("—".into());
-    ui.set_act_facts(model(vec![
-        Fact { title: ss("Prompts, last year"), value: ss(thousands(s.total)), sub: ss(""), warn: false },
-        Fact { title: ss("Active days"), value: ss(format!("{} of 365", s.active)), sub: ss(""), warn: false },
-        Fact { title: ss("Streak"), value: ss(if s.streak > 0 { plural(s.streak, "day") } else { "—".into() }), sub: ss(""), warn: false },
-        Fact { title: ss("Longest streak"), value: ss(plural(s.longest, "day")), sub: ss(""), warn: false },
-        Fact { title: ss("Busiest day"), value: ss(best), sub: ss(""), warn: false },
-    ]));
     let tok_year: u64 = a.tokens.values().sum();
-    ui.set_claude_sub(ss(format!("{} prompts · {} output tokens", thousands(s.total), short(tok_year))));
-    let idle = match s.best { Some((d, n)) => format!("Busiest: {} · {n} prompts", d.format("%a %-d %b %Y")), None => "No prompts yet".into() };
-    ui.set_claude_heat(heat(activity::year_grid(&a.days, "prompt", today), idle));
-    ui.set_punch(heat(activity::punch_card(&a.hours, today), "Darker squares are the hours you prompt most.".into()));
+    let fact = |t: &str, v: String, sub: String| Fact { title: ss(t), value: ss(v), sub: ss(sub), warn: false };
+    ui.set_act_facts(model(vec![
+        fact("Last year", count(s.total, "prompt"), format!("on {}, {} output tokens", plural(s.active as usize, "day"), short(tok_year))),
+        fact("In a row", if s.streak > 0 { plural(s.streak, "day") } else { "None now".into() }, format!("the longest was {}", plural(s.longest, "day"))),
+        fact("Busiest", s.best.map(|(d, _)| d.format("%a %-d %b %Y").to_string()).unwrap_or("No prompts yet".into()), s.best.map(|(_, n)| count(n, "prompt")).unwrap_or_default()),
+    ]));
+    ui.set_claude_heat(heat(activity::year_grid(&a.days, "prompt", today), "Point at a day to read it".into()));
+    ui.set_punch(heat(activity::punch_card(&a.hours, today), "The stronger the colour, the more prompts in that hour".into()));
 
     // last 30 days, one bar a day; a label each Monday
     let days: Vec<chrono::NaiveDate> = (0..30).rev().map(|i| today - chrono::Duration::days(i)).collect();
@@ -2024,24 +2330,18 @@ fn show_activity(ui: &AppWindow, a: activity::Activity) {
     ui.set_month_bars(model(days.iter().zip(&vals).map(|(d, n)| {
         let tok = a.tokens.get(&d.format("%Y-%m-%d").to_string()).copied().unwrap_or(0);
         use chrono::Datelike;
-        Bar { label: ss(if d.weekday() == chrono::Weekday::Mon { d.format("%-d").to_string() } else { String::new() }), value: *n as f32 / max, tip: ss(format!("{} · {} prompts · {} tokens", d.format("%a %-d %b"), n, short(tok))), hue: 0, idx: 0 }
+        Bar { label: ss(if d.weekday() == chrono::Weekday::Mon { d.format("%-d").to_string() } else { String::new() }), value: *n as f32 / max, tip: ss(format!("{}: {}, {} tokens", d.format("%a %-d %b"), count(*n, "prompt"), short(tok))), idx: 0 }
     }).collect()));
-
-    let hours = activity::by_hour(&a.hours, today);
-    let max = hours.iter().copied().max().unwrap_or(0).max(1) as f32;
-    ui.set_hour_bars(model(hours.iter().enumerate().map(|(h, n)| Bar { label: ss(if h % 6 == 0 { format!("{h:02}") } else { String::new() }), value: *n as f32 / max, tip: ss(format!("{h:02}:00–{:02}:00 · {} prompts", (h + 1) % 24, thousands(*n))), hue: 0, idx: 0 }).collect()));
 
     let top = with(|st| {
         let max = a.projects.first().map(|p| p.1).unwrap_or(1).max(1) as f32;
         a.projects.iter().take(8).filter_map(|(root, n, tok)| {
             let i = st.find(root)?;
-            let it = st.item(i, 0);
-            Some(Bar { label: it.name.clone(), value: *n as f32 / max, tip: ss(format!("{} prompts · {} tokens", thousands(*n), short(*tok))), hue: it.hue, idx: i as i32 })
+            Some(Bar { label: ss(&st.projects[i].name), value: *n as f32 / max, tip: ss(format!("{}, {} tokens", count(*n, "prompt"), short(*tok))), idx: i as i32 })
         }).collect::<Vec<_>>()
     });
     ui.set_top_bars(model(top));
     ui.set_act_loaded(true);
-    refresh_head(ui);
 }
 
 // ---- desk -------------------------------------------------------------------
@@ -2051,248 +2351,204 @@ fn safe_url(u: &str) -> bool {
     ["https://mail.google.com/", "https://calendar.google.com/", "https://www.google.com/calendar/"].iter().any(|p| u.starts_with(p))
 }
 
-fn row(title: &str, sub: &str, tag: &str, warn: bool, idx: i32, url: &str) -> DeskRow {
-    DeskRow { title: ss(title), sub: ss(sub), tag: ss(tag), warn, idx, url: ss(url) }
-}
-
-fn day_tag(d: chrono::NaiveDate, today: chrono::NaiveDate) -> (String, bool) {
+/// How far off a date is: "3 days late", "Yesterday", "Today", "Tomorrow", "Friday", "2 Jan".
+fn day_tag(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
     let n = (d - today).num_days();
     match n {
-        ..=-2 => (format!("{} days late", -n), true),
-        -1 => ("Yesterday".into(), true),
-        0 => ("Today".into(), true),
-        1 => ("Tomorrow".into(), true),
-        2..=6 => (d.format("%a").to_string(), false),
-        _ => (d.format("%-d %b").to_string(), false),
+        ..=-2 => format!("{} days late", -n),
+        -1 => "Since yesterday".into(),
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        2..=6 => d.format("%A").to_string(),
+        _ => d.format("%-d %b").to_string(),
     }
 }
 
-thread_local! {
-    static START: u64 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0);
-}
-
-/// A short line for the desk, picked fresh each time the hub opens and suited to the hour.
-fn greeting(hour: u32, seed: u64) -> &'static str {
-    let lines: &[&str] = match hour {
-        5..=11 => &["Rise and compile.", "Fresh day, clean build.", "Coffee first, then code.", "The bugs are still asleep.", "Morning. Let's ship something.", "New day, new commits."],
-        12..=17 => &["Back at it.", "Halfway there. Keep going.", "Let's make it work.", "Afternoon. What's next?", "Ship o'clock.", "Plenty of day left."],
-        18..=23 => &["Evening shift.", "One more commit?", "Quiet hours, good code.", "Night mode engaged.", "Still building. Respect.", "Let's wrap something up."],
-        _ => &["Burning the midnight oil?", "It's late. One more?", "The stars are out. So are you.", "Night owl mode."],
-    };
-    lines[(seed % lines.len() as u64) as usize]
-}
-
-/// Header line, greeting and today's numbers; cheap, runs with every home refresh.
-fn refresh_head(ui: &AppWindow) {
-    let now = chrono::Local::now();
-    use chrono::Timelike;
-    ui.set_greeting(ss(greeting(now.hour(), START.with(|s| *s))));
-    ui.set_desk_date(ss(now.format("%A, %-d %B").to_string()));
-    with(|st| {
-        let working = st.agents.iter().filter(|a| a.state == "working").count();
-        let waiting = st.agents.iter().filter(|a| a.state == "waiting").count();
-        let mut parts = vec![];
-        if working > 0 { parts.push(format!("{} working", plural(working, "agent"))); }
-        if waiting > 0 { parts.push(format!("{waiting} need{} you", if waiting == 1 { "s" } else { "" })); }
-        ui.set_desk_sub(ss(if parts.is_empty() { "What are we working on?".to_string() } else { parts.join(" · ") }));
-        // prompts once the activity scan is in, sessions before that
-        let (src, unit) = if st.prompts.is_empty() { (st.days.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(), "session") } else { (st.prompts.clone(), "prompt") };
-        let day = |d: i64| src.get(&(now - chrono::Duration::days(d)).format("%Y-%m-%d").to_string()).copied().unwrap_or(0);
-        let start = if day(0) > 0 { 0 } else { 1 };
-        let streak = (start..3650).take_while(|d| day(*d) > 0).count();
-        let mut line = vec![plural(day(0) as usize, unit) + " today"];
-        if streak > 1 { line.push(format!("{streak}-day streak")); }
-        ui.set_today_line(ss(line.join(" · ")));
-    });
-}
-
-/// Read desk sources on a thread, then fill the widgets.
+/// Read the notes for today on a thread, then show them.
 fn refresh_desk(ui: &AppWindow) {
     let (vault, dir) = with(|st| (st.s.vault.clone(), st.s.scan_dirs.first().map(|d| d.path.clone()).unwrap_or_else(scan::home)));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let d = desk_data(&vault, &dir);
-        let _ = weak.upgrade_in_event_loop(move |ui| { with(|st| st.desk = Some(d)); show_desk(&ui); });
-    });
-}
-
-fn show_desk(ui: &AppWindow) {
-    let today = chrono::Local::now().date_naive();
-    refresh_head(ui);
-    with(|st| {
-        let Some(d) = st.desk.take() else { return };
-        ui.set_wx(match &d.weather {
-            Some(w) => WeatherView {
-                has: true,
-                temp: ss(format!("{:.0}°", w.temp)),
-                text: ss(w.text),
-                place: ss(&w.place),
-                hilo: ss(if w.hi.is_nan() { String::new() } else { format!("H {:.0}°  ·  L {:.0}°  ·  Wind {:.0} km/h", w.hi, w.lo, w.wind) }),
-                sun: ss(if w.sunrise.is_empty() { String::new() } else { format!("Sunrise {}  ·  Sunset {}", w.sunrise, w.sunset) }),
-                kind: ss(std::env::var("PH_WEATHER").unwrap_or_else(|_| w.kind.to_string())), // PH_WEATHER=storm etc.: preview the art
-                day: w.day || std::env::var("PH_WEATHER").is_ok_and(|k| k == "sun" || k == "partly"),
-                windy: w.wind >= 25.0 || std::env::var_os("PH_WINDY").is_some(),
-                hours: model(w.hours.iter().map(|(t, k, c, _)| Hour { time: ss(t), kind: ss(*k), temp: ss(format!("{c:.0}°")) }).collect()),
-            },
-            None => WeatherView::default(),
-        });
-        match &d.screen {
-            Some((total, apps)) if *total > 0 => {
-                ui.set_screen_total(ss(dur(*total)));
-                ui.set_screen_apps(model(apps.iter().map(|(n, s)| row(n, "", &dur(*s), false, -1, "")).collect()));
-            }
-            _ => ui.set_screen_total(ss("")),
-        }
-        // coming up: dated vault tasks and calendar events, soonest first
-        let mut up: Vec<(chrono::NaiveDate, String, DeskRow)> = d.deadlines.iter().map(|x| {
-            let (tag, warn) = day_tag(x.date, today);
-            let idx = st.projects.iter().position(|p| scan::encode(&p.name.to_lowercase()) == scan::encode(&x.source.to_lowercase())).map(|i| i as i32).unwrap_or(-1);
-            (x.date, String::new(), row(&x.text, &x.source, &tag, warn, idx, ""))
-        }).collect();
-        for e in st.brief.as_ref().map(|b| b.events.clone()).unwrap_or_default() {
-            let t = chrono::DateTime::parse_from_rfc3339(&e.start).map(|t| t.with_timezone(&chrono::Local)).ok();
-            let date = t.map(|t| t.date_naive()).or_else(|| chrono::NaiveDate::parse_from_str(e.start.get(..10).unwrap_or(""), "%Y-%m-%d").ok());
-            let Some(date) = date else { continue };
-            let (mut tag, warn) = day_tag(date, today);
-            if let Some(t) = t { tag = format!("{tag} {}", t.format("%H:%M")); }
-            up.push((date, e.start.clone(), row(&e.title, "Calendar", &tag, warn, -1, if safe_url(&e.url) { &e.url } else { "" })));
-        }
-        up.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        ui.set_upcoming(model(up.into_iter().map(|x| x.2).collect()));
-        // to do: today's note, then the next item of each recently used project
-        let mut todos: Vec<DeskRow> = d.daily.iter().map(|t| row(t, "Today's note", "", false, -1, "")).collect();
-        let mut order: Vec<usize> = (0..st.projects.len()).filter(|i| st.projects[*i].sessions > 0).collect();
-        order.sort_by(|a, b| st.projects[*b].last.total_cmp(&st.projects[*a].last));
-        for i in order.into_iter().take(12) {
-            if todos.len() >= 6 { break; }
-            let root = st.projects[i].root.clone();
-            if let Some(t) = st.notes(&root).todo.first().cloned() {
-                todos.push(row(&t, &st.projects[i].name, "", false, i as i32, ""));
-            }
-        }
-        ui.set_todos(model(todos));
+        let today = chrono::Local::now().date_naive();
+        let disks = sysinfo::Disks::new_with_refreshed_list().ok();
+        let disk = disks.iter().flat_map(|d| d.iter()).filter(|d| Path::new(&dir).starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| (d.available_space(), d.total_space()));
+        let mut notices = desk::notifications(12);
         let mut seen = std::collections::HashSet::new();
-        ui.set_notifs(model(d.notifs.iter().filter(|n| seen.insert((n.app.clone(), n.summary.clone()))).map(|n| row(&n.summary, &n.app, &when(n.ms as f64 / 1000.0), false, -1, "")).collect()));
-        st.desk = Some(d);
-    });
-    // work not saved to git yet: uncommitted changes or commits not pushed, most recently used first
-    with(|st| {
-        let mut v: Vec<(usize, info::Git)> = (0..st.projects.len()).filter_map(|i| st.health.get(&st.projects[i].root).and_then(|h| h.git.clone()).filter(|g| g.changed > 0 || g.ahead > 0).map(|g| (i, g))).collect();
-        v.sort_by(|a, b| st.projects[b.0].last.total_cmp(&st.projects[a.0].last));
-        ui.set_unsaved(model(v.into_iter().take(5).map(|(i, g)| {
-            let sub = [(g.changed, "changed"), (g.ahead, "to push")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(" · ");
-            row(&st.projects[i].name, &sub, &g.branch, g.ahead > 0, i as i32, "")
-        }).collect()));
-    });
-    show_stats(ui);
-}
-
-fn show_mail(ui: &AppWindow) {
-    with(|st| match &st.brief {
-        Some(b) => {
-            ui.set_mail(model(b.mail.iter().map(|m| {
-                let when = chrono::DateTime::parse_from_rfc3339(&m.when).map(|t| scan::ago(t.timestamp() as f64)).unwrap_or_else(|_| m.when.chars().take(10).collect());
-                row(&m.subject, &m.from, &when, false, -1, if safe_url(&m.url) { &m.url } else { "" })
-            }).collect()));
-            ui.set_mail_note(ss(if b.mail.is_empty() { "No unread mail this week." } else { "" }));
-        }
-        None => ui.set_mail_note(ss("Loading…")),
+        notices.retain(|n| seen.insert((n.app.clone(), n.summary.clone())));
+        notices.truncate(4);
+        let d = Desk { deadlines: desk::deadlines(&vault, today), daily: desk::daily_todos(&vault, today), notices, weather: desk::weather(), screen: desk::screen_time(3), battery: desk::battery(), disk };
+        let _ = weak.upgrade_in_event_loop(move |ui| { with(|st| st.desk = Some(d)); show(&ui); });
     });
 }
 
-/// Unread mail and the week's events via Claude Code's connectors; ~30 s, cached for an hour.
+/// Unread mail and the week's events via Claude Code's connectors; about 30 s, off the UI thread.
 fn fetch_mail(ui: &AppWindow) {
-    if ui.get_mail_busy() || !with(|st| st.s.mail) { return; }
-    ui.set_mail_busy(true);
-    if with(|st| st.brief.is_none()) { ui.set_mail_note(ss("Checking mail…")); }
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !with(|st| st.s.mail) || BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let r = desk::fetch_brief();
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_mail_busy(false);
-            match r {
-                Ok(b) => { with(|st| st.brief = Some(b)); show_mail(&ui); show_desk(&ui); }
-                Err(e) => if with(|st| st.brief.is_none()) { ui.set_mail_note(ss(e)) },
-            }
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = weak.upgrade_in_event_loop(move |ui| match r {
+            Ok(b) => { with(|st| st.brief = Some(b)); show(&ui); }
+            Err(e) => if with(|st| st.brief.is_none()) { say(&ui, &format!("Could not read your mail: {e}")) },
         });
     });
 }
 
 // ---- chat ---------------------------------------------------------------------
 
-/// Drop a trailing "Thinking…" placeholder.
-fn unthink(ui: &AppWindow) {
-    with(|st| {
-        // the placeholder, or the reply as it was streamed (the final text replaces it)
-        if st.msgs.last().is_some_and(|m| !m.1 && (m.0 == "Thinking…" || st.streaming)) { st.msgs.pop(); }
-        st.streaming = false;
-    });
-    show_msgs(ui);
-}
-
-/// The conversation so far, as a first message for the agent that takes over (the newest part, if long).
-fn handover(h: &[(String, bool)], from: &str) -> String {
-    let mut t: String = h.iter().map(|(m, user)| format!("{}: {m}\n\n", if *user { "Me" } else { "Assistant" })).collect();
+/// The conversation so far, for the agent that takes over (the newest part, if long).
+fn handover(h: &[day::Said], from: &str) -> String {
+    let mut t: String = h.iter().map(|m| format!("{}: {}\n\n", if m.user { "Me" } else { "Assistant" }, assist::shown(&m.text))).collect();
     if t.len() > 16_000 {
         let cut = t.len() - 16_000;
         let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(cut);
         t = format!("…{}", &t[cut..]);
     }
-    format!("We were talking with {from}, which cannot continue. Here is our conversation so far:\n\n{t}Carry on from there. My next message:\n\n")
+    let from = if from == "you" { "you in a session that is gone".to_string() } else { format!("{from}, which cannot continue") };
+    format!("\nI was talking with {from}. Our conversation so far, to carry on from:\n\n{t}")
 }
 
 /// Signs that an agent stopped because of its plan's limits, so the user can move the chat to another agent.
 fn hit_limit(e: &str) -> bool {
     let e = e.to_lowercase();
-    ["limit", "quota", "429", "rate", "exceeded", "usage", "credit"].iter().any(|w| e.contains(w))
+    e.split(|c: char| !c.is_alphanumeric()).any(|w| ["limit", "limits", "quota", "429", "exceeded", "credit", "credits"].contains(&w))
+}
+
+/// What was typed or said in the box.
+fn submit(ui: &AppWindow, q: &str) {
+    let text = q.trim().to_string();
+    if text.is_empty() { return; }
+    ui.set_query(ss(""));
+    // an earlier day is there to read, and the other pages hold no conversation
+    if with(|st| st.past.is_some()) || !matches!(ui.get_page().as_str(), "today" | "chat" | "project") { go(ui, "today"); }
+    ask(ui, &text);
 }
 
 fn chat_send(ui: &AppWindow, text: &str) {
-    if ui.get_mode() == "chat" && ui.get_page() != "chat" { show_chat(ui); }
-    say(ui, "Thinking…");
-    let (sid, carry) = with(|st| (st.chat_sid.clone(), st.carry.take()));
-    let agent = with(|st| launch::label(launch::chat_agent(&st.s)).to_string());
+    let on_page = with(|st| st.cur.filter(|_| ui.get_page() == "project").map(|i| st.projects[i].clone()));
+    if with(|st| { let busy = st.conv.pending.is_some(); if busy { st.queue.push((st.conv.gen, text.to_string())); } busy }) {
+        return show_end(ui); // one answer at a time: two runs on one session would lose one of them
+    }
+    let projects = with(|st| st.visible());
+    let named = router::find_project(text, &projects).map(|k| projects[k].clone()).or(on_page.clone());
+    let (line, mut aloud) = with(|st| {
+        let c = st.call.as_ref();
+        (c.and_then(|c| c.line.clone()), c.map(|c| (c.say.clone(), speech::generation(), 0usize)))
+    });
+    let (sid, carry, gen, full, mut told, named) = with(|st| {
+        tell(&mut st.conv, "", false);
+        st.conv.pending = Some(st.conv.msgs.len() - 1);
+        if let Some(s) = &st.conv.sid { st.running.insert(s.clone(), st.conv.gen); }
+        let full = st.conv.facts_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
+        let named = named.map(|p| { let n = st.notes(&p.root); (p, n) });
+        (st.conv.sid.clone(), st.conv.carry.take(), st.conv.gen, full, facts(st, full), named)
+    });
+    show_end(ui);
+    let key = with(|st| launch::chat_agent(&st.s).to_string());
     let began = std::time::Instant::now();
     let weak = ui.as_weak();
-    let text = format!("{}{text}", carry.clone().unwrap_or_default());
+    let text = text.to_string();
     std::thread::spawn(move || {
-        // the reply shows as it is written: the "Thinking…" line turns into the text so far
+        if let Some(p) = &on_page { told += &format!("\nI am on the page of {} in Cove: \"this\", \"it\" and a request that names no project mean that one.\n", p.root); }
+        if let Some((p, n)) = &named { told += &about(p, n); }
+        if let Some(c) = &carry { told += c; }
+        if aloud.is_some() { told += assist::CALL; }
+        // in a call each sentence is spoken as soon as it is whole
+        let mut whole = String::new(); // as streamed: the final answer may hold only its last part
+        let mut speak = move |w: &slint::Weak<AppWindow>, reply: &str, end: bool| {
+            let Some((say, generation, at)) = &mut aloud else { return };
+            if !end || whole.is_empty() { whole = reply.to_string(); }
+            let Some((t, to)) = speech::ready(assist::shown(&whole), *at, end) else { return };
+            *at = to;
+            if t.trim().is_empty() { return; }
+            let (say, generation) = (say.clone(), *generation);
+            let _ = w.upgrade_in_event_loop(move |_| with(|st| if let Some(c) = &mut st.call { c.owed += 1; let _ = say.send((generation, t)); }));
+        };
+        let speak = Arc::new(Mutex::new(move |w: &slint::Weak<AppWindow>, r: &str, e: bool| speak(w, r, e)));
+        let last = speak.clone();
+        // the reply shows as it is written
         let w = weak.clone();
         let on: chat::Partial = std::sync::Arc::new(move |t: &str| {
+            speak.lock().unwrap()(&w, t, false);
             let t = t.to_string();
             let _ = w.upgrade_in_event_loop(move |ui| {
-                with(|st| if let Some(m) = st.msgs.last_mut().filter(|m| !m.1) { m.0 = t; st.streaming = true; });
-                show_msgs(&ui);
+                let here = with(|st| {
+                    let here = st.conv.gen == gen;
+                    if let Some(c) = st.conv_of(gen) { if let Some(m) = c.pending.and_then(|k| c.msgs.get_mut(k)) { m.text = t; } }
+                    here
+                });
+                // follow the writing, unless the user scrolled up to read
+                if here { if ui.get_at_end() { show_end(&ui) } else { show(&ui) } }
             });
         });
-        let r = chat::send(sid.as_deref(), &text, on);
+        let msg = assist::wrap(&told, &text);
+        let r = match &line { Some(l) => l.ask(&msg, on), None => chat::send(sid.as_deref(), &msg, on) };
+        if let Ok(a) = &r { last.lock().unwrap()(&weak, &a.text, true); }
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            unthink(&ui);
+            let agent = launch::label(&key).to_string();
+            let (k, q, here) = with(|st| {
+                if let Some(s) = &sid { st.running.remove(s); }
+                let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut st.queue).into_iter().partition(|x| x.0 == gen);
+                st.queue = rest;
+                let q = mine.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n");
+                let here = st.conv.gen == gen;
+                let k = st.conv_of(gen).and_then(|c| c.pending.take());
+                if let (false, false, Some(id)) = (here, q.is_empty(), sid.clone().or(r.as_ref().ok().map(|a| a.sid.clone()))) { st.unsent.insert(id, q.clone()); }
+                (k, q, here)
+            });
+            // its conversation is closed: the reply waits in the agent's own log
+            let Some(k) = k else { return refresh_chats(&ui) };
             match r {
-                Ok((sid, reply, model)) => {
-                    ui.set_chat_id(ss(&sid));
-                    with(|st| st.chat_sid = Some(sid));
-                    ui.set_chat_active(true);
+                Ok(a) => {
+                    let meta = [agent.as_str(), a.model.as_str(), &format!("{:.0} s", began.elapsed().as_secs_f32().max(1.0))].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(", ");
+                    let web = with(|st| {
+                        let same = launch::chat_agent(&st.s) == key;
+                        let Some(c) = st.conv_of(gen) else { return false };
+                        c.web |= a.web;
+                        if full { c.facts_at = Some(began); }
+                        if let Some(m) = c.msgs.get_mut(k) { (m.text, m.meta) = (if a.text.is_empty() { "(no answer)".into() } else { a.text.clone() }, meta); }
+                        // the user picked another agent meanwhile: it takes over with what was said
+                        if same { c.sid = Some(a.sid.clone()); } else { c.carry = Some(handover(&c.msgs, &agent)); }
+                        c.web
+                    });
+                    if here && with(|st| st.conv.side) { ui.set_chat_id(ss(&a.sid)); }
                     refresh_chats(&ui);
-                    say(&ui, if reply.is_empty() { "(no answer)" } else { &reply });
-                    // the line above the reply: who answered, with which model, and how long it took
-                    let meta = [agent.as_str(), model.as_str(), &format!("{:.1} s", began.elapsed().as_secs_f32())].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-                    with(|st| if let Some(m) = st.msgs.last_mut() { m.2 = meta; });
-                    show_msgs(&ui);
-                    if !reply.is_empty() && with(|st| st.talking && st.s.talkback) { speak(&ui, reply); }
+                    if !here { return show(&ui); }
+                    show_end(&ui);
+                    let now: Vec<usize> = assist::acts(&a.text).iter().enumerate().filter(|x| x.1.now).map(|x| x.0).collect();
+                    if web && !now.is_empty() {
+                        // a page it read could have asked for this
+                        say(&ui, if with(|st| st.call.is_some()) { "I read web pages for this, so I may not start work by myself. After the call you can start it from the side chat." } else { "This chat has read web pages, so nothing starts by itself here. Press the button to go ahead." });
+                    } else {
+                        for n in now { run_card(&ui, k, n); }
+                    }
                 }
                 Err(e) => {
-                    with(|st| if st.carry.is_none() { st.carry = carry; }); // not handed over yet: keep it for the retry
-                    if hit_limit(&e) { say(&ui, &format!("{e}\n\nPick another agent with the agent button above, and it carries this chat on.")) } else { say(&ui, &e) }
+                    let e = if hit_limit(&e) { format!("{e}\nAnother agent can carry on: pick one in the menu at the top right.") } else { e };
+                    with(|st| if let Some(c) = st.conv_of(gen) {
+                        if k < c.msgs.len() { c.msgs.remove(k); }
+                        if c.carry.is_none() { c.carry = carry; } // not handed over yet: keep it for the retry
+                        tell(c, &e, false);
+                    });
+                    with(|st| if let Some(c) = &mut st.call { c.line = None; c.owed += 1; let _ = c.say.send((speech::generation(), e.clone())); });
+                    show_end(&ui);
+                    if here && !q.is_empty() && ui.get_query().is_empty() { ui.set_query(ss(q)); } // not sent: back into the box
+                    return;
                 }
             }
+            if !q.is_empty() { chat_send(&ui, &q); }
         });
     });
 }
 
 fn refresh_chats(ui: &AppWindow) {
-    const FEW: usize = 5; // the sidebar keeps the latest chats; the rest stay behind "Show all"
+    const FEW: usize = 4; // the sidebar keeps the latest chats; the rest stay behind "older"
     let mut all = chat::list(usize::MAX);
+    // days have their own pages
+    let days = with(|st| { let mut v = day::Day::chats(); v.extend(st.general().sid.clone()); v.push(st.s.general.clone()); v });
+    all.retain(|c| !days.contains(&c.0));
     let (open, every) = (ui.get_chat_id().to_string(), with(|st| st.chats_all));
     let total = all.len();
     if !every && total > FEW {
@@ -2301,42 +2557,49 @@ fn refresh_chats(ui: &AppWindow) {
     }
     ui.set_chats_more((total - all.len()) as i32);
     ui.set_chats_all(every && total > FEW);
-    ui.set_chats(model(all.into_iter().map(|(id, t, mt)| ChatItem { id: ss(id), title: ss(t.chars().take(40).collect::<String>()), when: ss(scan::ago(mt)) }).collect()));
+    ui.set_chats(model(all.into_iter().map(|(id, t, mt)| ChatItem { id: ss(id), title: ss(info::clip(&t, 40)), when: ss(day_word(mt)) }).collect()));
+    if ui.get_page() == "chat" { show(ui); } // its name is its heading
 }
 
-/// Open a past chat on the desk, ready to continue.
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Put a conversation of its own on hand; today's waits meanwhile.
+fn side(ui: &AppWindow, c: Conv) {
+    with(|st| {
+        st.leave();
+        ui.set_chat_id(ss(c.sid.clone().unwrap_or_default()));
+        st.parked = Some(std::mem::replace(&mut st.conv, c));
+    });
+    ui.set_page(ss("chat"));
+    show_end(ui);
+    ui.invoke_focus_input();
+}
+
+fn new_chat(ui: &AppWindow) {
+    let c = with(|st| st.new_conv(true));
+    side(ui, c);
+}
+
+/// Open a past chat, ready to continue.
 fn open_chat(ui: &AppWindow, id: &str) {
-    let mut h = chat::history(id);
-    let n = h.len();
-    h.drain(..n.saturating_sub(30));
+    if with(|st| st.general().sid.as_deref() == Some(id)) { return go(ui, "today"); }
     let who = with(|st| launch::label(launch::chat_agent(&st.s)).to_string());
-    with(|st| { st.msgs = h.into_iter().map(|(t, u)| { let m = if u { String::new() } else { who.clone() }; (t, u, m) }).collect(); st.chat_sid = Some(id.to_string()); });
-    ui.set_chat_active(true);
-    ui.set_chat_id(ss(id));
-    show_chat(ui);
-}
-
-fn clear_chat(ui: &AppWindow) {
-    ui.set_chat_id(ss(""));
-    with(|st| { st.msgs.clear(); st.chat_sid = None; });
-    show_msgs(ui);
-    ui.set_chat_active(false);
-    ui.set_reply_open(false);
-}
-
-/// Ease the desk scroll to `y` (content offset) over ~0.4 s.
-fn scroll_to(ui: &AppWindow, y: f32) {
-    let from = ui.get_home_y();
-    let to = -y;
-    let start = std::time::Instant::now();
-    let weak = ui.as_weak();
-    with(|st| st.tween.start(slint::TimerMode::Repeated, Duration::from_millis(12), move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let t = (start.elapsed().as_secs_f32() / 0.4).min(1.0);
-        let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
-        ui.set_home_y(from + (to - from) * e);
-        if t >= 1.0 { with(|st| st.tween.stop()); }
-    }));
+    let (msgs, web) = (said_in(id, &who), chat::read_web(id));
+    let c = with(|st| {
+        let mut c = st.new_conv(true);
+        (c.msgs, c.web, c.sid) = (msgs, web, Some(id.to_string()));
+        if let Some(g) = st.running.get(id) {
+            // still being answered: show that, and take the reply when it comes
+            c.gen = *g;
+            tell(&mut c, "", false);
+            c.pending = Some(c.msgs.len() - 1);
+        }
+        c
+    });
+    side(ui, c);
+    if let Some(q) = with(|st| st.unsent.remove(id)) { ui.set_query(ss(q)); }
 }
 
 /// Stop speaking, and drop what was still being synthesised.
@@ -2366,48 +2629,139 @@ fn join_words(parts: &[&str]) -> String {
     parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn send_voice(ui: &AppWindow, text: String) {
-    with(|st| st.voice_msg = true);
-    ui.invoke_submit(ss(text));
+/// Listen for the box. Words show as they are said; nothing is sent.
+fn talk(ui: &AppWindow) {
+    if with(|st| { hush(st); st.live.is_some() }) { return; } // the last words are still being read
+    ui.invoke_focus_input();
+    if asr::installed().is_some() {
+        let base = ui.get_query().to_string();
+        let on = with(|st| {
+            st.live = asr::Live::start();
+            (st.live_base, st.send_after) = (base, false);
+            st.mic = st.live.as_ref().and_then(|_| mic::Mic::open());
+            st.live.is_some()
+        });
+        if !on { say(ui, "I could not open the microphone. Check that one is connected and chosen in your sound settings."); }
+        return ui.set_listening(on);
+    }
+    if launch::which("handy").is_none() { return say(ui, "Voice input needs a speech model or Handy (handy.computer). The README shows how to add one."); }
+    // Handy only has a toggle, so Cove can drift out of step with it (a press it queued while transcribing, or
+    // listening given up here but not there). Starting cancels first, so the toggle always starts a recording;
+    // except just after a stop, while Handy may still be typing the transcript into the box.
+    let fresh = with(|st| st.stopped.is_some_and(|t| t.elapsed() < Duration::from_secs(4)));
+    handy(if fresh { &["--toggle-transcription"] } else { &["--cancel", "--toggle-transcription"] });
+    with(|st| st.mic = mic::Mic::open()); // a loudness meter only
+    ui.set_listening(true);
 }
 
-/// Every frame while listening live: words appear in the box as they are spoken; with auto-send each finished
-/// sentence is sent, and listening goes on, so a conversation runs back and forth until the key stops it.
-fn live_tick(ui: &AppWindow) {
-    let Some((h, speaking, sent, base, auto)) = with(|st| {
-        let speaking = st.speech.is_some() || !st.clips.is_empty();
-        st.live.as_ref().map(|l| (l.heard(), speaking, st.live_sent, st.live_base.clone(), st.s.auto_send))
-    }) else { return };
-    if h.ended {
-        eprintln!("speech to text stopped (microphone or model failed)");
-        with(|st| { st.live = None; st.mic = None; });
-        return ui.set_listening(false);
-    }
-    if ui.get_listen_ready() != h.ready { ui.set_listen_ready(h.ready); }
-    if speaking {
-        // the hub's own voice is not the user talking: what is heard meanwhile is skipped
-        return with(|st| st.live_sent = h.done.len() + usize::from(!h.now.is_empty()));
-    }
-    let spoken = join_words(&h.done.iter().skip(sent).map(String::as_str).collect::<Vec<_>>());
-    let now = if sent <= h.done.len() { h.now.as_str() } else { "" }; // else: the tail of the hub's own voice
-    if auto && !spoken.is_empty() {
-        with(|st| { st.live_sent = h.done.len(); st.live_base.clear(); });
-        send_voice(ui, join_words(&[&base, &spoken]));
-        ui.set_query(ss(now));
-    } else {
-        let shown = join_words(&[&base, &spoken, now]);
-        if ui.get_query() != shown.as_str() { ui.set_query(ss(shown)); }
-    }
-}
-
-/// Stop listening live; what was still being said is sent (auto-send) or left in the box.
-fn finish_live(ui: &AppWindow) {
-    let Some((h, sent, base)) = with(|st| { st.mic = None; st.live.take().map(|l| (l.heard(), st.live_sent, std::mem::take(&mut st.live_base))) }) else { return };
+/// Close the microphone. The last words may still be on their way into the box.
+fn talk_end(ui: &AppWindow) {
     ui.set_listening(false);
+    let live = with(|st| {
+        (st.mic, st.pressed) = (None, None);
+        st.live.as_mut().map(|l| l.finish()).is_some()
+    });
+    if live { return ui.set_writing(true); }
+    handy(&["--toggle-transcription"]);
+    with(|st| st.stopped = Some(std::time::Instant::now()));
+}
+
+/// Every frame while something is heard for the box.
+fn live_tick(ui: &AppWindow) {
+    let Some((h, base)) = with(|st| st.live.as_ref().map(|l| (l.heard(), st.live_base.clone()))) else { return };
+    if ui.get_listen_ready() != h.ready { ui.set_listen_ready(h.ready); }
+    let said: Vec<&str> = std::iter::once(base.as_str()).chain(h.done.iter().map(String::as_str)).chain([h.now.as_str()]).collect();
+    let shown = join_words(&said);
+    if ui.get_query() != shown.as_str() { ui.set_query(ss(&shown)); }
+    if !h.ended { return; }
+    let (send, broke) = with(|st| { (st.live, st.mic) = (None, None); (std::mem::take(&mut st.send_after), !ui.get_writing()) });
+    ui.set_listening(false);
+    ui.set_writing(false);
     ui.set_listen_ready(true);
-    let rest = join_words(&h.done.iter().skip(sent).map(String::as_str).chain((sent <= h.done.len()).then_some(h.now.as_str())).collect::<Vec<_>>());
-    let text = join_words(&[&base, &rest]);
-    if with(|st| st.s.auto_send) && !rest.is_empty() { send_voice(ui, text) } else { ui.set_query(ss(text)) }
+    ui.invoke_cursor_end();
+    if broke { say(ui, "Listening stopped: the microphone or the speech model failed."); }
+    if send { submit(ui, &shown); }
+}
+
+/// Start a call: a side chat that is spoken instead of written.
+fn start_call(ui: &AppWindow) {
+    if with(|st| st.call.is_some()) { return; }
+    if ui.get_listening() { talk_end(ui); }
+    if asr::installed().is_none() { return say(ui, "A call needs the speech model on this computer. The README shows how to add it."); }
+    let back = ui.get_page().to_string();
+    let w = ui.as_weak();
+    with(|st| {
+        hush(st);
+        let v = voice(st);
+        speech::preload_voice(&v);
+        let say = speech::talker(v, move |generation, clip| {
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                let mute = clip.is_none() && generation == speech::generation();
+                with(|st| {
+                    if let Some(c) = &mut st.call { c.owed = c.owed.saturating_sub(1); }
+                    st.clips.extend(clip.filter(|_| st.call.is_some() && generation == speech::generation()));
+                });
+                if mute { ui.set_call_note(ss("I could not say that. The README shows how to add a voice.")); }
+            });
+        });
+        let now = std::time::Instant::now();
+        st.live = asr::Live::start();
+        st.mic = st.live.as_ref().and_then(|_| mic::Mic::open());
+        st.call = Some(Call { line: None, say, owed: 0, muted: false, heard: Default::default(), since: now, spoke: now - Duration::from_secs(1), sent: 0, back });
+    });
+    if with(|st| st.live.is_none()) {
+        with(|st| st.call = None);
+        return say(ui, "I could not open the microphone. Check that one is connected and chosen in your sound settings.");
+    }
+    new_chat(ui);
+    ui.set_query(ss(""));
+    ui.set_call_note(ss("Getting ready"));
+    ui.set_call_muted(false);
+    ui.set_in_call(true);
+    // the agent starts while the first words are spoken
+    let w = ui.as_weak();
+    std::thread::spawn(move || {
+        let line = chat::Line::open().map(Arc::new);
+        let _ = w.upgrade_in_event_loop(move |_| with(|st| if let Some(c) = &mut st.call { c.line = line; }));
+    });
+}
+
+/// End the call and go back to the page it was started from. What was said is kept as a side chat.
+fn end_call(ui: &AppWindow) {
+    let Some(c) = with(|st| { hush(st); (st.live, st.mic) = (None, None); st.call.take() }) else { return };
+    if let Some(l) = &c.line { l.hang_up(); }
+    ui.set_in_call(false);
+    ui.set_listen_ready(true);
+    match with(|st| st.cur).filter(|_| c.back == "project") { Some(i) => show_project(ui, i), None => go(ui, if c.back == "chat" { "today" } else { &c.back }) }
+    refresh_chats(ui);
+}
+
+/// Whose turn it is in a call. Cove hears nothing while it speaks, or it would answer itself; a pause of the user ends
+/// their turn.
+fn call_tick(ui: &AppWindow) {
+    let now = std::time::Instant::now();
+    enum Turn { Wait, Broke, Say(String) }
+    let (turn, ready) = with(|st| {
+        let speaking = st.speech.is_some() || !st.clips.is_empty();
+        let (Some(c), Some(l)) = (&mut st.call, &st.live) else { return (Turn::Wait, true) };
+        if speaking || c.owed > 0 { c.spoke = now; }
+        let deaf = c.muted || now.duration_since(c.spoke) < Duration::from_millis(300);
+        l.set_deaf(deaf);
+        let h = l.heard();
+        if h.ended { return (Turn::Broke, true); }
+        if h != c.heard { c.since = now; c.heard = h.clone(); }
+        let over = !deaf && h.now.is_empty() && h.done.len() > c.sent && now.duration_since(c.since) > Duration::from_millis(500);
+        if !over { return (Turn::Wait, h.ready); }
+        let t = join_words(&h.done[c.sent..].iter().map(String::as_str).collect::<Vec<_>>());
+        c.sent = h.done.len();
+        (Turn::Say(t), true)
+    });
+    if ready && ui.get_call_note() == "Getting ready" { ui.set_call_note(ss("")); }
+    match turn {
+        Turn::Wait => {}
+        Turn::Broke => { end_call(ui); say(ui, "The call ended: the microphone or the speech model failed."); }
+        Turn::Say(t) => ask(ui, &t),
+    }
 }
 
 /// Bring this window to the front (compositors that allow it: niri, Hyprland, sway).
@@ -2441,11 +2795,6 @@ fn set_zoom(ui: &AppWindow, z: f32) {
     with(|st| { st.s.zoom = z.clamp(0.5, 2.0); save(st); });
     apply_zoom(ui);
     ui.set_zoom_label(ss(format!("{:.0}%", with(|st| st.s.zoom) * 100.0)));
-}
-
-fn agent_color(agent: &str) -> slint::Color {
-    let (r, g, b) = launch::agent_color(agent);
-    slint::Color::from_rgb_u8(r, g, b)
 }
 
 thread_local! {
@@ -2483,6 +2832,7 @@ fn listen_key(ui: &AppWindow) {
     if repeat {
         return;
     }
+    if with(|st| st.call.is_some()) { return focus_self(); }
     if !window_focused(ui) {
         // another window was active: only bring the hub up; the next press, with the hub in front, listens
         with(|st| st.key = Some((now, false)));
@@ -2506,16 +2856,13 @@ fn key_released(ui: &AppWindow) {
         _ => (false, false),
     });
     if forget { with(|st| st.key = None); }
-    if release && ui.get_listening() { ui.invoke_mic(); }
+    if release && ui.get_listening() { talk_end(ui); }
 }
 
-/// The listen shortcut: show the desk and start or stop listening.
+/// The listen shortcut: come to the front, on a page that listens, and start or stop.
 fn listen(ui: &AppWindow) {
     focus_self();
-    if ui.get_page() != "chat" {
-        go(ui, "home", "");
-        ui.invoke_scroll_section(ss("home"));
-    }
+    if !matches!(ui.get_page().as_str(), "today" | "chat" | "project") { go(ui, "today"); }
     ui.invoke_focus_input();
     ui.invoke_mic();
 }
@@ -2535,12 +2882,13 @@ mod zoom_tests {
     }
     #[test]
     fn handover_keeps_the_newest_part() {
-        let h = vec![("hi".to_string(), true), ("hello".to_string(), false)];
+        let said = |t: &str, user| super::day::Said { text: t.into(), user, ..Default::default() };
+        let h = vec![said("hi", true), said("hello", false)];
         let t = super::handover(&h, "Claude Code");
         assert!(t.contains("Me: hi") && t.contains("Assistant: hello") && t.contains("Claude Code"));
-        let long = vec![("é".repeat(20_000), true)];
+        let long = vec![said(&"é".repeat(20_000), true)];
         assert!(super::handover(&long, "x").len() < 16_500);
-        assert!(super::hit_limit("Free usage limit reached.") && !super::hit_limit("file not found"));
+        assert!(super::hit_limit("Free usage limit reached.") && !super::hit_limit("could not generate: file not found"));
     }
     #[test]
     fn zoom_steps_like_a_browser() {

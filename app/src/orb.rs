@@ -11,18 +11,21 @@ pub struct Orb {
     look: [f32; 2],      // eased pointer offset (-1..1), turns the blob
     touch: [f32; 3],     // eased pointer position (0..1) and strength (0..1)
     level: f32,          // eased voice level
+    stir: f32,           // eased: it thinks, so it draws together and turns
     clock: f32,          // field time; runs faster with the voice
     spin: [f32; 2],      // extra yaw/pitch from dragging
     spin_v: [f32; 2],    // its velocity, so a flick keeps turning and slows down
     prev: Option<(f32, f32)>, // pointer at the last step while the button is down
     burst: [f32; 3],     // click ripple: position (sphere radii) and strength
-    pub tint: [f32; 3], // particle colour: the agent in use, mixed with white
+    pub tint: [f32; 3], // particle colour, per channel
+    pub folds: f32,     // how far it strays from a ball
 }
 
 pub struct Input {
     pub dt: f32,                     // seconds since the last step
     pub pointer: Option<(f32, f32)>, // in the orb's 0..1 square (may lie outside it)
     pub voice: f32,                  // 0..1
+    pub think: bool,
     pub down: bool,                  // button held on the orb
 }
 
@@ -46,14 +49,16 @@ impl Orb {
         // cheap deterministic randomness (no rand crate): a hashed sine per value
         let rnd = |i: usize, k: f32| ((i as f32 * 12.9898 + k * 78.233).sin() * 43758.547).fract().abs();
         let wander = (0..n).map(|i| [rnd(i, 1.0) * TAU, rnd(i, 2.0) * TAU, rnd(i, 3.0) * TAU, 0.5 + rnd(i, 4.0)]).collect();
-        Orb { home, wander, look: [0.0; 2], touch: [0.5, 0.5, 0.0], level: 0.0, clock: 0.0, spin: [0.0; 2], spin_v: [0.0; 2], prev: None, burst: [0.0; 3], tint: [1.0; 3] }
+        Orb { home, wander, look: [0.0; 2], touch: [0.5, 0.5, 0.0], level: 0.0, folds: 0.30, stir: 0.0, clock: 0.0, spin: [0.0; 2], spin_v: [0.0; 2], prev: None, burst: [0.0; 3], tint: [1.0; 3] }
     }
 
     /// Advance time and the eased inputs. Returns true while something is still changing beyond the drift.
     pub fn step(&mut self, inp: &Input) -> bool {
         let dt = inp.dt.min(0.1);
         let mut busy = ease(&mut self.level, inp.voice, 14.0, dt) || self.level > 0.01;
-        self.clock += dt * (1.0 + self.level * 3.0);
+        busy |= ease(&mut self.stir, if inp.think { 1.0 } else { 0.0 }, 4.0, dt) || self.stir > 0.01;
+        self.clock += dt * (1.0 + self.level * 3.0 + self.stir);
+        self.spin[0] += dt * self.stir * 1.6;
         let (lx, ly, on) = match inp.pointer {
             Some((x, y)) => (((x - 0.5) * 1.6).clamp(-1.0, 1.0), ((y - 0.5) * 1.6).clamp(-1.0, 1.0), 1.0),
             None => (0.0, 0.0, 0.0),
@@ -107,8 +112,8 @@ impl Orb {
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let lv = self.level;
-        let amp = 0.30 + lv * 0.30;
-        let swell = 1.0 + lv * 0.16; // the voice makes the whole orb breathe out
+        let amp = self.folds + lv * 0.30;
+        let swell = 1.0 + lv * 0.16 - self.stir * 0.16; // the voice makes the whole orb breathe out
         let [bx, by, bs] = self.burst;
         let ring = (1.0 - bs) * 2.6; // the click ripple's front, in sphere radii
         let [tx, ty, ts] = self.touch;
@@ -172,7 +177,7 @@ mod tests {
     #[test]
     fn pointer_wakes_it_and_it_settles_without_one() {
         let mut o = Orb::new(2400);
-        let mut inp = Input { dt: 1.0 / 60.0, pointer: Some((0.8, 0.3)), voice: 0.0, down: true };
+        let mut inp = Input { dt: 1.0 / 60.0, pointer: Some((0.8, 0.3)), voice: 0.0, think: false, down: true };
         assert!(o.step(&inp));
         inp.pointer = None;
         inp.down = false;
@@ -181,20 +186,5 @@ mod tests {
         let lit = img.as_slice().iter().filter(|p| p.a > 0).count();
         assert!(lit > 5_000, "{lit} pixels lit");
         assert_eq!(img.as_slice()[0].a, 0);
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    #[test]
-    #[ignore]
-    fn frame_cost() {
-        let mut o = super::Orb::new(2400);
-        let t0 = std::time::Instant::now();
-        for _ in 0..120 {
-            o.step(&super::Input { dt: 1.0 / 60.0, pointer: Some((0.6, 0.4)), voice: 0.0, down: false });
-            let _ = o.frame(420);
-        }
-        eprintln!("orb step+frame: {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0 / 120.0);
     }
 }

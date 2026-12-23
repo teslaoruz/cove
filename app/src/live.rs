@@ -4,13 +4,23 @@ use serde_json::Value;
 use std::collections::HashMap;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Agent {
     pub root: String,
     pub tool: String,
     pub pid: u32,
     pub state: String, // working | waiting | idle | running
     pub window: Option<String>,
+    pub cwd: String,
+    pub session: String,   // its session id, "" when unknown
+    pub term: Option<u32>, // the `cove --term` it runs in, which takes tasks
+}
+
+/// The session a running agent has open: Claude Code keeps a file per process; else the id it was started with.
+fn session_of(tool: &str, pid: u32, cmd: &[std::ffi::OsString]) -> String {
+    let file = || std::fs::read_to_string(crate::scan::claude_dir().join(format!("sessions/{pid}.json"))).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()?["sessionId"].as_str().map(str::to_string));
+    let given = || cmd.windows(2).find(|w| ["--resume", "-r", "--session", "resume"].iter().any(|k| w[0] == *k)).map(|w| w[1].to_string_lossy().into_owned()).filter(|s| crate::chat::valid_id(s));
+    (tool == "claude").then(file).flatten().or_else(given).unwrap_or_default()
 }
 
 fn tool_of(name: &str) -> Option<&'static str> {
@@ -125,7 +135,8 @@ impl Watcher {
         for (pid, p) in self.sys.processes() {
             let Some(tool) = tool_of_process(&p.name().to_string_lossy(), p.cmd()) else { continue };
             let Some(cwd) = p.cwd() else { continue };
-            let cwd = norm(&cwd.to_string_lossy());
+            let raw = cwd.to_string_lossy().into_owned();
+            let cwd = norm(&raw);
             let Some(root) = project_of(&cwd, roots) else { continue };
             if root == home {
                 continue;
@@ -136,17 +147,18 @@ impl Watcher {
             }
             // Without Bloom, CPU use tells working from idle.
             let state = states.get(&pid).cloned().unwrap_or_else(|| if p.cpu_usage() > 3.0 { "working".into() } else { "idle".into() });
-            let mut w = None;
+            let (mut w, mut term) = (None, None);
             let mut q = Some(Pid::from_u32(pid));
             for _ in 0..12 {
                 let Some(cur) = q else { break };
+                if term.is_none() && crate::term::listens(cur.as_u32()) { term = Some(cur.as_u32()); }
                 if let Some(id) = wins.get(&cur.as_u32()) {
                     w = Some(id.clone());
                     break;
                 }
                 q = self.sys.process(cur).and_then(|x| x.parent());
             }
-            out.push(Agent { root: root.clone(), tool: tool.into(), pid, state, window: w });
+            out.push(Agent { root: root.clone(), tool: tool.into(), pid, state, window: w, cwd: raw, session: session_of(tool, pid, p.cmd()), term });
         }
         let rank = |s: &str| match s { "waiting" => 0, "working" => 1, _ => 2 };
         out.sort_by(|a, b| rank(&a.state).cmp(&rank(&b.state)).then(a.root.cmp(&b.root)).then(a.pid.cmp(&b.pid)));

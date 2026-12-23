@@ -24,8 +24,9 @@ impl Notes {
 pub fn tick(file: &Path, raw: &str) -> std::io::Result<()> {
     let text = fs::read_to_string(file)?;
     let want = format!("- [ ] {raw}");
+    let is = |l: &str| l.trim_end_matches('\r').trim_start() == want; // a sub-task is indented
     let mut hit = false;
-    let out: Vec<String> = text.split('\n').map(|l| if !hit && l.trim_end_matches('\r') == want { hit = true; format!("- [x] {raw}{}", if l.ends_with('\r') { "\r" } else { "" }) } else { l.to_string() }).collect();
+    let out: Vec<String> = text.split('\n').map(|l| if !hit && is(l) { hit = true; l.replacen("- [ ]", "- [x]", 1) } else { l.to_string() }).collect();
     if !hit {
         return Err(std::io::Error::other("the to-do changed in the file; reopen the project"));
     }
@@ -38,7 +39,10 @@ pub fn add_todo(file: &Path, text: &str) -> std::io::Result<()> {
     if text.is_empty() {
         return Ok(());
     }
-    let old = fs::read_to_string(file).unwrap_or_default();
+    let old = match fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        r => r?, // unreadable, or not UTF-8: writing now would wipe it
+    };
     // under the last open to-do, so it joins that list rather than landing below a "Done" section
     let at = old.match_indices("- [ ] ").last().map(|(i, _)| old[i..].find('\n').map_or(old.len(), |n| i + n + 1));
     let (head, tail) = old.split_at(at.unwrap_or(old.len()));
@@ -161,7 +165,7 @@ pub struct Git {
 }
 
 pub fn git(root: &str) -> Option<Git> {
-    let o = crate::platform::bg("git").args(["-C", root, "status", "--porcelain", "-b"]).output().ok()?;
+    let o = crate::platform::bg("git").args(["--no-optional-locks", "-C", root, "status", "--porcelain", "-b"]).output().ok()?;
     let out = String::from_utf8_lossy(&o.stdout);
     let mut lines = out.lines();
     let head = lines.next()?.strip_prefix("## ")?;
@@ -243,6 +247,12 @@ mod tests {
         fs::write(&f, "# R").unwrap();
         add_todo(&f, "first").unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "# R\n- [ ] first\n");
+        fs::write(&f, b"caf\xe9\n- [ ] a\n").unwrap();
+        assert!(add_todo(&f, "x").is_err());
+        assert_eq!(fs::read(&f).unwrap(), b"caf\xe9\n- [ ] a\n", "a file that is not UTF-8 stays as it was");
+        fs::write(&f, "- [ ] a\n  - [ ] sub\n").unwrap();
+        tick(&f, "sub").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "- [ ] a\n  - [x] sub\n");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
