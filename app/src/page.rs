@@ -74,6 +74,13 @@ pub struct Card {
     pub lines: Vec<Line>,
 }
 
+/// Every desk action-card kind, with the label shown in the arrange editor, in natural order.
+pub const CARD_KINDS: &[(&str, &str)] = &[
+    ("agents", "Agents"), ("soon", "Coming up"), ("todo", "To do"),
+    ("git", "Not pushed"), ("mail", "Unread mail"), ("notices", "Notifications"),
+    ("windows", "Your last windows"),
+];
+
 /// Today's desk: only facts from notes, git, the calendar and this computer, so it costs no quota.
 pub fn desk(st: &mut State) -> Vec<Card> {
     let today = chrono::Local::now().date_naive();
@@ -157,6 +164,10 @@ pub fn desk(st: &mut State) -> Vec<Card> {
     }
     let notes: Vec<Line> = st.desk.iter().flat_map(|d| &d.notices).map(|n| Line { tag: ss(when(n.ms as f64 / 1000.0)), ..line(&mut rows, &info::clip(&n.summary, 90), &n.app, "", Row::Nothing) }).collect();
     card("notices", "Notifications", notes);
+    out.retain(|c| !st.s.card_hidden.iter().any(|h| h == c.kind));
+    if !st.s.card_order.is_empty() {
+        out.sort_by_key(|c| st.s.card_order.iter().position(|k| k == c.kind).unwrap_or(usize::MAX)); // stable: unlisted kinds keep natural order at the end
+    }
     st.rows = rows;
     out
 }

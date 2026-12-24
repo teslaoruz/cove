@@ -12,6 +12,7 @@ export struct SessionItem { id: string, title: string, when: string }
 export struct ScanItem { path: string, collection: string }
 export struct ChatItem { id: string, title: string, when: string }
 export struct PalRow { kind: string, title: string, sub: string }
+export struct CardMeta { kind: string, title: string, hidden: bool }
 
 component NavItem inherits Rectangle {
     in property <string> text;
@@ -425,6 +426,11 @@ export component AppWindow inherits Window {
     callback delete-chat(string);
     callback rename-chat(string, string);
     in-out property <bool> pal-open;
+    in property <[CardMeta]> arrange-rows;
+    in-out property <bool> arrange-open;
+    callback arrange-move(int, int);
+    callback arrange-hide(string, bool);
+    callback arrange-done();
     in-out property <string> pal-query;
     in property <[PalRow]> pal-rows;
     in-out property <int> pal-sel;
@@ -444,7 +450,7 @@ export component AppWindow inherits Window {
     property <length> cw: Math.max(200px, Math.min(820px, body.width - mw - (tight ? 14px + 16px : 26px + 84px)));
     property <bool> talks: page == "today" || page == "chat" || page == "project";
     changed page => { peek = false; sv.content-y = 0; if page == "list" { filter-focus(); } else if !dialog { focus-input(); } }
-    property <bool> dialog: in-call || new-open || pal-open || notice-open || chat-dialog != "";
+    property <bool> dialog: in-call || new-open || pal-open || arrange-open || notice-open || chat-dialog != "";
     changed dialog => { if !dialog { focus-input(); } } // a closed dialog takes the keyboard focus with it: give it back
 
     out property <bool> at-end: -sv.content-y >= sv.content-height - sv.visible-height - 80px;
@@ -1265,6 +1271,74 @@ export component AppWindow inherits Window {
     }
 
     // ---- Ctrl+K: one box for projects, actions, commands, past sessions and chats
+    // Reorder (drag the handle) and show/hide the desk's action cards.
+    if arrange-open: Rectangle {
+        background: Theme.scrim;
+        TouchArea { clicked => { arrange-open = false; root.arrange-done(); } }
+        property <length> row-h: 52px;
+        property <int> drag: -1;
+        property <int> tgt: 0;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: Math.max(24px, root.height * 0.14);
+            width: Math.min(440px, root.width - 32px);
+            height: av.preferred-height;
+            background: Theme.solid;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Theme.line;
+            clip: true;
+            TouchArea { }
+            av := VerticalLayout {
+                Rectangle {
+                    height: 54px;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 14px;
+                        Text { text: "Arrange cards"; color: Theme.ink; font-size: Theme.t-lead; vertical-alignment: center; horizontal-stretch: 1; }
+                        Btn { text: "Done"; primary: true; clicked => { arrange-open = false; root.arrange-done(); } }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hair; }
+                Rectangle {
+                    height: arrange-rows.length * row-h + 12px;
+                    // drag only by the handle strip on the left, so the switches stay clickable
+                    TouchArea {
+                        x: 0;
+                        y: 6px;
+                        width: 46px;
+                        height: arrange-rows.length * row-h;
+                        mouse-cursor: drag >= 0 ? grabbing : ns-resize;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down { drag = Math.floor(self.mouse-y / row-h); }
+                            if e.kind == PointerEventKind.up { drag = -1; }
+                        }
+                        moved => {
+                            if drag >= 0 {
+                                tgt = Math.clamp(Math.floor(self.mouse-y / row-h), 0, arrange-rows.length - 1);
+                                if tgt != drag { root.arrange-move(drag, tgt); drag = tgt; }
+                            }
+                        }
+                    }
+                    for r[i] in arrange-rows: Rectangle {
+                        y: i * row-h + 6px;
+                        height: row-h;
+                        width: parent.width;
+                        background: i == drag ? Theme.btn-hot : transparent;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 18px;
+                            spacing: 12px;
+                            Rectangle { width: 18px; Icon { x: 0; y: (parent.height - self.height) / 2; d: Icons.menu; color: Theme.soft; size: 16px; } }
+                            Rectangle { width: 18px; Icon { x: 0; y: (parent.height - self.height) / 2; d: Icons.card(r.kind); color: Theme.tint(r.kind); size: 18px; } }
+                            Text { text: r.title; color: r.hidden ? Theme.soft : Theme.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            Switch { checked: !r.hidden; toggled(on) => { root.arrange-hide(r.kind, !on); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if pal-open: Rectangle {
         background: Theme.scrim;
         TouchArea { clicked => { pal-open = false; } }

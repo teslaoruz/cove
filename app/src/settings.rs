@@ -30,6 +30,8 @@ pub struct Settings {
     pub scan_dirs: Vec<ScanDir>,
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
+    pub card_order: Vec<String>,  // desk card kinds in the user's order; [] = natural order
+    pub card_hidden: Vec<String>, // desk card kinds the user turned off
     pub sidebar_collapsed: bool,
     pub chat_dir: String,     // where hub chats run, "" = ~/Chats
     pub voice_engine: String, // auto | kokoro | piper | espeak
@@ -63,6 +65,8 @@ impl Default for Settings {
             scan_dirs: default_scan_dirs(&home),
             pinned: vec![],
             hidden: vec![],
+            card_order: vec![],
+            card_hidden: vec![],
             sidebar_collapsed: false,
             chat_dir: String::new(),
             voice_engine: "auto".into(),

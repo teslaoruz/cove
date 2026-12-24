@@ -452,6 +452,7 @@ fn show(ui: &AppWindow) {
             let ca = launch::chat_agent(&st.s);
             m.extend(launch::CHAT_AGENTS.iter().filter(|a| **a != ca && launch::which(a).is_some()).map(|a| (format!("agent:{a}"), format!("Ask {} instead", launch::label(a)))));
         }
+        if page == "today" { m.push(("arrange".into(), "Arrange cards".into())); }
         st.menu = m.iter().map(|x| x.0.clone()).collect();
         (heading, before, page == "chat", m.into_iter().map(|x| ss(x.1)).collect::<Vec<_>>())
     });
@@ -1210,6 +1211,41 @@ fn run_act(ui: &AppWindow, key: i32) {
     match with(|st| st.find(&r.root)) { Some(i) => tool(ui, "window", i), None => say(ui, "I could not find its window.") }
 }
 
+/// The arrange editor's rows: every card kind in the user's saved order, with its on/off state.
+fn arrange_rows(ui: &AppWindow) {
+    let rows = with(|st| {
+        let mut kinds: Vec<(&str, &str)> = page::CARD_KINDS.to_vec();
+        kinds.sort_by_key(|(k, _)| st.s.card_order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+        kinds.into_iter().map(|(k, label)| CardMeta { kind: ss(k), title: ss(label), hidden: st.s.card_hidden.iter().any(|h| h == k) }).collect::<Vec<_>>()
+    });
+    ui.set_arrange_rows(model(rows));
+}
+
+fn open_arrange(ui: &AppWindow) {
+    arrange_rows(ui);
+    ui.set_arrange_open(true);
+}
+
+fn arrange_move(ui: &AppWindow, from: usize, to: usize) {
+    with(|st| {
+        let mut ord: Vec<String> = if st.s.card_order.is_empty() { page::CARD_KINDS.iter().map(|(k, _)| k.to_string()).collect() } else { st.s.card_order.clone() };
+        for (k, _) in page::CARD_KINDS { if !ord.iter().any(|o| o == k) { ord.push(k.to_string()); } }
+        if from < ord.len() && to < ord.len() { let x = ord.remove(from); ord.insert(to, x); }
+        st.s.card_order = ord;
+        let _ = st.s.save();
+    });
+    arrange_rows(ui);
+}
+
+fn arrange_hide(ui: &AppWindow, kind: &str, hidden: bool) {
+    with(|st| {
+        st.s.card_hidden.retain(|h| h != kind);
+        if hidden { st.s.card_hidden.push(kind.to_string()); }
+        let _ = st.s.save();
+    });
+    arrange_rows(ui);
+}
+
 fn page_menu(ui: &AppWindow, k: usize) {
     let Some(key) = with(|st| st.menu.get(k).cloned()) else { return };
     match key.as_str() {
@@ -1220,6 +1256,7 @@ fn page_menu(ui: &AppWindow, k: usize) {
             ui.set_new_from_chat(true);
         }
         "new" => new_chat(ui),
+        "arrange" => open_arrange(ui),
         "rename" | "delete" => {
             ui.set_cm_id(ss(with(|st| st.conv.sid.clone()).unwrap_or_default()));
             ui.set_cm_title(ui.get_heading());
@@ -1842,6 +1879,9 @@ fn main() {
     cb!(on_show_project, |ui, i: i32| show_project(&ui, i as usize));
     cb!(on_resume, |ui, id: SharedString| if let Some(i) = with(|st| st.cur) { launch_project(&ui, i, Mode::Resume(&id)) });
     cb!(on_go, |ui, page: SharedString| go(&ui, &page));
+    cb!(on_arrange_move, |ui, from: i32, to: i32| arrange_move(&ui, from.max(0) as usize, to.max(0) as usize));
+    cb!(on_arrange_hide, |ui, kind: SharedString, hidden: bool| arrange_hide(&ui, &kind, hidden));
+    cb!(on_arrange_done, |ui| show(&ui));
     cb!(on_focus_done, |ui| { let _ = &ui; notify::send("Focus done", "Your focus block is up — take a break.", || {}); });
     cb!(on_list_changed, |ui| show_list(&ui));
     cb!(on_entry_line, |ui, k: i32| row_act(&ui, k));
