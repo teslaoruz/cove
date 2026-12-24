@@ -985,10 +985,14 @@ export component AppWindow inherits Window {
                         Rectangle {
                             horizontal-stretch: 1;
                             clip: true;
+                            property <length> pad-y: (48px - ask.lh) / 2;
+                            property <length> vh: self.height - 2 * self.pad-y; // the visible text window (up to 6 lines)
+                            property <length> scroll-y;                          // <= 0: follows the caret once text overflows
                             search := TextInput {
-                                y: (48px - ask.lh) / 2;
+                                y: parent.pad-y + parent.scroll-y;
                                 width: parent.width;
-                                height: parent.height - 2 * self.y;
+                                height: self.preferred-height;
+                                page-height: parent.vh;
                                 vertical-alignment: top;
                                 text <=> root.query;
                                 color: Theme.ink;
@@ -999,10 +1003,18 @@ export component AppWindow inherits Window {
                                 selection-foreground-color: Theme.ink;
                                 accessible-label: "Ask, or say what to do";
                                 edited => { root.query-changed(self.text); }
+                                // scroll to keep the caret in view instead of hiding new lines (TextInput does not self-scroll)
+                                cursor-position-changed(cpos) => {
+                                    if cpos.y + parent.scroll-y < 0px {
+                                        parent.scroll-y = Math.min(0px, -cpos.y);
+                                    } else if cpos.y + parent.scroll-y > parent.vh - ask.lh {
+                                        parent.scroll-y = Math.min(0px, Math.max(parent.vh - self.height, parent.vh - cpos.y - ask.lh));
+                                    }
+                                }
                             }
                             if query == "": Text {
                                 x: 0;
-                                y: search.y;
+                                y: parent.pad-y;
                                 height: ask.lh;
                                 width: parent.width;
                                 text: listening ? (listen-ready ? "Speak, then let go" : "Speak. The first words take a moment") : writing ? "Writing it down" : page == "project" ? "Ask about " + proj.name + ", or say what to do" : "Ask, or hold Talk and speak";
