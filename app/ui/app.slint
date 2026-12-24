@@ -2,7 +2,7 @@ import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Tile, TileView, TalkBtn, RoundBtn, ProjectItem, Line, Block, Entry, Icon, Btn, Tick, Input, Switch, Choice, MarginText, LineRow, Entries, EntryView } from "parts.slint";
 import { Month, Heat, Bar, Heatmap, Columns, HBars } from "charts.slint";
-import { Card, Chip, Hour, WeatherView, Stat, Pointer, Orb, Cards, ChipView, Gauge, WeatherCard } from "desk.slint";
+import { Card, Chip, Hour, WeatherView, Stat, Pointer, Orb, Cards, ChipView, Gauge, WeatherCard, FocusCard } from "desk.slint";
 
 export { Theme, Pointer }
 
@@ -253,6 +253,11 @@ export component AppWindow inherits Window {
     callback copy-text(string);
     callback open-link(string);
     callback read-aloud(string);
+    // focus timer, on the desk and driven by the palette (seconds); it lives here so it survives page changes
+    in-out property <int> focus-left;
+    in-out property <int> focus-total;
+    in-out property <bool> focus-running;
+    callback focus-done;
     // today's desk
     in property <bool> desk-ready;
     in property <[Card]> cards-a;
@@ -583,6 +588,7 @@ export component AppWindow inherits Window {
                                     spacing: 14px;
                                     if wx.has: WeatherCard { w: wx; }
                                     if !wx.has && screen-total != "": Gauge { title: "Screen time"; kind: "screen"; note: screen-total; stats: screen-apps; }
+                                    FocusCard { left <=> root.focus-left; total <=> root.focus-total; running <=> root.focus-running; done => { root.focus-done(); } }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -630,6 +636,7 @@ export component AppWindow inherits Window {
                                     spacing: 14px;
                                     Gauge { title: "System"; kind: "system"; stats: root.stats; }
                                     if screen-total != "": Gauge { title: "Screen time"; kind: "screen"; note: screen-total; stats: screen-apps; }
+                                    if !wide: FocusCard { left <=> root.focus-left; total <=> root.focus-total; running <=> root.focus-running; done => { root.focus-done(); } }
                                 }
                             }
                         }

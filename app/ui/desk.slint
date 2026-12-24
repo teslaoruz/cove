@@ -53,11 +53,13 @@ export component Panel inherits Rectangle {
     background: Theme.card;
     border-width: 1px;
     border-color: Theme.hair;
-    drop-shadow-blur: 16px;
-    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 7px;
     drop-shadow-color: Theme.shadow;
     // the card's colour washes in from its icon
     Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; border-radius: 11px; background: @linear-gradient(155deg, tint.with-alpha(Theme.dark ? 0.15 : 0.14) 0%, tint.with-alpha(0) 46%); }
+    // a soft sheen along the top edge, as if lit from above
+    Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; border-radius: 11px; background: @linear-gradient(180deg, #ffffff.with-alpha(Theme.dark ? 0.08 : 0.55) 0%, #ffffff.with-alpha(0) 12%); }
     VerticalLayout {
         padding: 14px;
         padding-top: 12px;
@@ -121,6 +123,43 @@ export component Cards inherits VerticalLayout {
     }
 }
 
+// A focus timer that lives on the desk. The countdown runs here (one Slint Timer), so no per-second
+// round-trip to Rust; state is bound to the window so it survives page changes and the palette can start it.
+export component FocusCard inherits Panel {
+    in-out property <int> left;      // seconds remaining
+    in-out property <int> total;     // seconds the current block started at (for the progress bar)
+    in-out property <bool> running;
+    callback done;                   // the block reached zero
+    property <int> m: Math.floor(left / 60);
+    property <int> s: Math.mod(left, 60);
+    title: "Focus";
+    kind: "focus";
+    Timer {
+        interval: 1s;
+        running: root.running && root.left > 0;
+        triggered => { root.left -= 1; if root.left <= 0 { root.running = false; root.done(); } }
+    }
+    VerticalLayout {
+        spacing: 10px;
+        Text { text: "\{m}:\{s < 10 ? "0" : ""}\{s}"; color: Theme.ink; font-size: 40px; font-weight: 300; horizontal-alignment: center; }
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.ink.with-alpha(0.12);
+            Rectangle { x: 0; width: parent.width * (root.total > 0 ? Math.clamp(1 - root.left / root.total, 0, 1) : 0); border-radius: 2px; background: Theme.tint("focus"); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            if !root.running && root.left == 0: Btn { text: "25 min"; tip: "Focus for 25 minutes"; clicked => { root.total = 25 * 60; root.left = root.total; root.running = true; } }
+            if !root.running && root.left == 0: Btn { text: "50 min"; tip: "Focus for 50 minutes"; clicked => { root.total = 50 * 60; root.left = root.total; root.running = true; } }
+            if root.running: Btn { text: "Pause"; clicked => { root.running = false; } }
+            if !root.running && root.left > 0: Btn { text: "Resume"; primary: true; clicked => { root.running = true; } }
+            if root.left > 0: Btn { text: "Stop"; quiet: true; clicked => { root.running = false; root.left = 0; } }
+        }
+    }
+}
+
 // Pick up where a project was left.
 export component ChipView inherits Rectangle {
     in property <Chip> c;
@@ -129,7 +168,12 @@ export component ChipView inherits Rectangle {
     border-radius: 23px;
     background: ta.has-hover ? Theme.card-hot : Theme.card;
     border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus ? Theme.me : Theme.hair;
+    border-color: fs.has-focus ? Theme.me : ta.has-hover ? Theme.line : Theme.hair;
+    // lift a little when pointed at
+    drop-shadow-blur: ta.has-hover ? 16px : 0px;
+    drop-shadow-offset-y: ta.has-hover ? 4px : 0px;
+    drop-shadow-color: Theme.shadow;
+    animate drop-shadow-blur, drop-shadow-offset-y { duration: 120ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: "Continue " + c.name + ": " + c.title;
     accessible-action-default => { root.clicked(); }
@@ -271,9 +315,11 @@ export component WeatherCard inherits Rectangle {
     property <color> bottom: !w.day ? #3b4f7a : w.kind == "sun" || w.kind == "partly" ? #3079c8 : w.kind == "rain" || w.kind == "storm" ? #56708e : w.kind == "snow" ? #64809e : w.kind == "fog" ? #707b89 : #5d7694;
     border-radius: 12px;
     background: @linear-gradient(160deg, top 0%, bottom 100%);
-    drop-shadow-blur: 16px;
-    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 7px;
     drop-shadow-color: Theme.shadow;
+    // top sheen: a little gloss on the sky
+    Rectangle { x: 0; y: 0; width: parent.width; height: parent.height; border-radius: 12px; background: @linear-gradient(180deg, #ffffff.with-alpha(0.10) 0%, #ffffff.with-alpha(0) 10%); }
     // a soft light in the corner: the sun or the moon's glow (kept inside the card: no clip needed)
     Rectangle {
         x: parent.width - 130px;

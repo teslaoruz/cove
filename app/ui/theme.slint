@@ -31,7 +31,7 @@ export global Theme {
 
     // the colours of cards: a wash and an icon chip, never text
     public pure function tint(kind: string) -> color {
-        return kind == "agents" ? #b57bee : kind == "soon" ? #ff9f2e : kind == "todo" ? #38c768 : kind == "git" ? #f0b429 : kind == "mail" ? #4a9bf5 : kind == "notices" ? #f7617f : kind == "windows" ? #35c2b4 : kind == "screen" ? #35c2b4 : #8fa3b8;
+        return kind == "agents" ? #b57bee : kind == "soon" ? #ff9f2e : kind == "todo" ? #38c768 : kind == "git" ? #f0b429 : kind == "mail" ? #4a9bf5 : kind == "notices" ? #f7617f : kind == "windows" ? #35c2b4 : kind == "screen" ? #35c2b4 : kind == "focus" ? #6f8cff : #8fa3b8;
     }
     // project tiles: (top, bottom) of the fill. White initials stand on it.
     public pure function hue-top(i: int) -> color {
@@ -54,7 +54,7 @@ export global Icons {
         return kind == "sun" ? sun : kind == "moon" ? moon : kind == "partly" ? sun : kind == "partly-night" ? moon : kind == "rain" ? rain : kind == "snow" ? snow : kind == "fog" ? fog : kind == "storm" ? storm : cloud;
     }
     public pure function card(kind: string) -> string {
-        return kind == "agents" ? terminal : kind == "soon" ? calendar : kind == "todo" ? check : kind == "git" ? branch : kind == "mail" ? mail : kind == "notices" ? bell : kind == "windows" ? resume : kind == "screen" ? hourglass : cpu;
+        return kind == "agents" ? terminal : kind == "soon" ? calendar : kind == "todo" ? check : kind == "git" ? branch : kind == "mail" ? mail : kind == "notices" ? bell : kind == "windows" ? resume : kind == "screen" ? hourglass : kind == "focus" ? hourglass : cpu;
     }
     out property <string> grid: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z";
     out property <string> sliders: "M 4 7 H 20 M 4 17 H 20 M 9 4.5 V 9.5 M 15 14.5 V 19.5";

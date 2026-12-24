@@ -1455,6 +1455,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Same theme as the system", "auto", "theme:0"),
     ("Show or hide the sidebar", "collapse expand", "side"),
     ("Check for updates", "version upgrade", "update"),
+    ("Start a 25-minute focus timer", "pomodoro countdown block", "focus25"),
+    ("Start a 50-minute focus timer", "pomodoro countdown block", "focus50"),
+    ("Stop the focus timer", "pomodoro countdown cancel", "focusoff"),
 ];
 
 /// Fill the palette for `q`: projects, then actions on the best one, commands, sessions where `q` was typed, chats.
@@ -1563,6 +1566,8 @@ fn palette_run(ui: &AppWindow, k: usize) {
             "settings" => go(ui, "settings"),
             "today" => go(ui, "today"),
             "side" => ui.invoke_toggle_side(),
+            "focus25" | "focus50" => { let secs = if rest == "focus25" { 25 * 60 } else { 50 * 60 }; ui.set_focus_total(secs); ui.set_focus_left(secs); ui.set_focus_running(true); go(ui, "today"); }
+            "focusoff" => { ui.set_focus_running(false); ui.set_focus_left(0); }
             "update" => { go(ui, "settings"); ui.invoke_check_updates(); }
             r if r.starts_with("theme:") => ui.invoke_set_choice(ss("theme"), r[6..].parse().unwrap_or(0)),
             r if r.starts_with("agent:") => {
@@ -1837,6 +1842,7 @@ fn main() {
     cb!(on_show_project, |ui, i: i32| show_project(&ui, i as usize));
     cb!(on_resume, |ui, id: SharedString| if let Some(i) = with(|st| st.cur) { launch_project(&ui, i, Mode::Resume(&id)) });
     cb!(on_go, |ui, page: SharedString| go(&ui, &page));
+    cb!(on_focus_done, |ui| { let _ = &ui; notify::send("Focus done", "Your focus block is up — take a break.", || {}); });
     cb!(on_list_changed, |ui| show_list(&ui));
     cb!(on_entry_line, |ui, k: i32| row_act(&ui, k));
     cb!(on_entry_other, |ui, _k: i32| { with(|st| { for w in &mut st.wins.list { w.lost = false; } st.wins.save(); }); show(&ui); }); // only "Last windows" has a second button
