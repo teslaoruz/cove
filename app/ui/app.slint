@@ -100,6 +100,10 @@ component ProjRow inherits Rectangle {
         background: hot ? Theme.btn.with-alpha(0.6) : transparent;
         border-width: fs.has-focus ? 2px : 0;
         border-color: Theme.me;
+        drop-shadow-blur: hot ? 12px : 0px;
+        drop-shadow-offset-y: hot ? 3px : 0px;
+        drop-shadow-color: Theme.shadow;
+        animate background, drop-shadow-blur, drop-shadow-offset-y { duration: 120ms; easing: ease-out; }
         fs := FocusScope {
             focus-on-click: false;
             key-pressed(e) => {
@@ -124,6 +128,7 @@ component ProjRow inherits Rectangle {
             // their room is kept, so nothing moves when they show
             HorizontalLayout {
                 opacity: hot ? 1 : 0;
+                animate opacity { duration: 120ms; easing: ease-out; }
                 spacing: 2px;
                 padding-top: 4px;
                 padding-bottom: 4px;
@@ -142,6 +147,7 @@ component Tab inherits Rectangle {
     width: t.preferred-width + 20px;
     border-radius: 5px;
     background: on ? Theme.btn : ta.has-hover ? Theme.btn.with-alpha(0.5) : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
     border-width: fs.has-focus ? 2px : 0;
     border-color: Theme.me;
     accessible-role: tab;
@@ -787,7 +793,7 @@ export component AppWindow inherits Window {
                             accessible-role: button;
                             accessible-label: "Resume: " + s.title;
                             accessible-action-default => { root.resume(s.id); }
-                            Rectangle { x: -10px; width: parent.width + 20px; border-radius: 5px; background: hot ? Theme.btn.with-alpha(0.6) : transparent; }
+                            Rectangle { x: -10px; width: parent.width + 20px; border-radius: 5px; background: hot ? Theme.btn.with-alpha(0.6) : transparent; animate background { duration: 120ms; easing: ease-out; } }
                             sfs := FocusScope {
                                 enabled: all || i < 6;
                                 focus-on-click: false;
