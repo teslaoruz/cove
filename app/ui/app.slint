@@ -379,6 +379,10 @@ export component AppWindow inherits Window {
     in property <bool> titles-on;
     in property <bool> notify-on;
     in property <string> update-note;
+    in-out property <bool> update-open;
+    in property <string> update-tag;
+    callback do-update();
+    callback update-later();
     in property <string> zoom-label: "100%";
     in property <int> theme-index;
     in property <int> glass-index;
@@ -470,7 +474,7 @@ export component AppWindow inherits Window {
     property <length> cw: Math.max(200px, Math.min(820px, body.width - mw - (tight ? 14px + 16px : 26px + 84px)));
     property <bool> talks: page == "today" || page == "chat" || page == "project";
     changed page => { peek = false; sv.content-y = 0; if page == "list" { filter-focus(); } else if !dialog { focus-input(); } }
-    property <bool> dialog: in-call || new-open || pal-open || arrange-open || help-open || notice-open || chat-dialog != "";
+    property <bool> dialog: in-call || new-open || pal-open || arrange-open || help-open || update-open || notice-open || chat-dialog != "";
     changed dialog => { if !dialog { focus-input(); } } // a closed dialog takes the keyboard focus with it: give it back
 
     out property <bool> at-end: -sv.content-y >= sv.content-height - sv.visible-height - 80px;
@@ -884,7 +888,7 @@ export component AppWindow inherits Window {
                         Switch { text: "Tell me when an agent finishes or needs me"; checked: notify-on; toggled(on) => { root.set-flag("notify", on); } }
                         Switch { text: "Name agent terminals after their project"; checked: titles-on; toggled(on) => { root.set-flag("titles", on); } }
                         Switch { text: "Show unread mail and events on Today (asks Claude Code)"; checked: mail-on; toggled(on) => { root.set-flag("mail", on); } }
-                        Switch { text: "Install new versions by itself"; checked: auto-update; toggled(on) => { root.set-flag("auto-update", on); } }
+                        Switch { text: "Check for new versions and ask to update"; checked: auto-update; toggled(on) => { root.set-flag("auto-update", on); } }
                     }
                     if page == "settings": Entries {
                         mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Look"; lead: 5px;
@@ -1283,6 +1287,23 @@ export component AppWindow inherits Window {
 
     // ---- Ctrl+K: one box for projects, actions, commands, past sessions and chats
     // Reorder (drag the handle) and show/hide the desk's action cards.
+    if update-open: Dialog {
+        title: "Update Cove?";
+        w: 440px;
+        close => { root.update-later(); }
+        enter => { root.do-update(); }
+        VerticalLayout {
+            spacing: 16px;
+            Text { text: "Cove " + update-tag + " is out. It installs in the background; the new version starts next time you open Cove."; color: Theme.nav; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Btn { text: "Later"; quiet: true; clicked => { root.update-later(); } }
+                Btn { text: "Update"; primary: true; clicked => { root.do-update(); } }
+            }
+        }
+    }
+
     if help-open: Dialog {
         title: "Keyboard shortcuts";
         w: 540px;

@@ -1,6 +1,7 @@
-//! Self-update. Once a day, a copy that the installer put in place asks GitHub for the newest release. If it is
-//! newer, that release's own installer runs in the background: it checks the SHA-256 and swaps the binary, and the
-//! new version starts with the next launch. Copies built from source never update themselves.
+//! Self-update. A copy that the installer put in place asks GitHub for the newest release at startup, then once a
+//! day. If it is newer, Cove offers it; only when the user accepts does that release's own installer run in the
+//! background (it checks the SHA-256 and swaps the binary), and the new version starts with the next launch.
+//! Copies built from source never update themselves.
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -49,7 +50,7 @@ fn latest_tag() -> Option<String> {
 }
 
 /// Run the installer of release `tag`. True once it has finished without error.
-fn install(tag: &str) -> bool {
+pub fn install(tag: &str) -> bool {
     let base = format!("https://github.com/{REPO}/releases/download/{tag}");
     let name = if cfg!(windows) { "install.ps1" } else { "install.sh" };
     // download first, so a failed download is not mistaken for a finished install
@@ -81,17 +82,16 @@ pub fn clean_up() {
     }
 }
 
-/// Check now and then once a day; `enabled` is asked before each check, `done` gets the installed tag.
-pub fn watch(enabled: impl Fn() -> bool + Send + 'static, done: impl Fn(String) + Send + 'static) {
+/// Check now and then once a day; `enabled` is asked before each check, `offer` gets a newer tag to put to the user.
+/// Nothing is installed until the user accepts (see `install`).
+pub fn watch(enabled: impl Fn() -> bool + Send + 'static, offer: impl Fn(String) + Send + 'static) {
     if !managed() {
         return;
     }
     std::thread::spawn(move || loop {
         if enabled() {
             if let Some(tag) = latest_tag().filter(|t| newer(t, VERSION)) {
-                if install(&tag) {
-                    return done(tag);
-                }
+                offer(tag);
             }
         }
         std::thread::sleep(Duration::from_secs(24 * 3600));

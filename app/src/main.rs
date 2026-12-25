@@ -836,7 +836,7 @@ fn refresh_settings(ui: &AppWindow) {
         "Anywhere on your desktop: bind a key to “cove --listen” in your desktop's keyboard settings (the README shows niri, Hyprland, sway, GNOME and KDE)."
     }));
     ui.set_update_note(ss(&if update::managed() {
-        format!("Version {}. New versions come from GitHub and install in the background.", update::VERSION)
+        format!("Version {}. New versions come from GitHub; Cove asks before it installs one.", update::VERSION)
     } else {
         format!("Version {}. This copy was not installed with the installer, so it does not update itself.", update::VERSION)
     }));
@@ -1858,7 +1858,7 @@ fn main() {
     let w_up = ui.as_weak();
     update::watch(
         || Settings::load().auto_update,
-        move |tag| { let _ = w_up.upgrade_in_event_loop(move |ui| say(&ui, &format!("Cove {tag} is installed. Restart Cove to use it."))); },
+        move |tag| { let _ = w_up.upgrade_in_event_loop(move |ui| { if !ui.get_update_open() { ui.set_update_tag(ss(&tag)); ui.set_update_open(true); } }); },
     );
     refresh_settings(&ui); // fills the sidebar's agent picker too
     let w_ipc = ui.as_weak();
@@ -1963,6 +1963,17 @@ fn main() {
         let w = ui.as_weak();
         update::check_now(move |msg| { let _ = w.upgrade_in_event_loop(move |ui| ui.set_update_note(ss(msg))); });
     });
+    cb!(on_do_update, |ui| {
+        let tag = ui.get_update_tag().to_string();
+        ui.set_update_open(false);
+        say(&ui, &format!("Installing Cove {tag}…"));
+        let w = ui.as_weak();
+        std::thread::spawn(move || {
+            let msg = if update::install(&tag) { format!("Cove {tag} is installed. Restart Cove to use it.") } else { format!("Installing {tag} failed. Try again from Settings › Check for updates.") };
+            let _ = w.upgrade_in_event_loop(move |ui| say(&ui, &msg));
+        });
+    });
+    cb!(on_update_later, |ui| ui.set_update_open(false));
     cb!(on_open_config, |ui| { let s = with(|st| st.s.clone()); report(&ui, launch::files(&s, &settings::config_dir().to_string_lossy()), "the settings folder"); });
     cb!(on_report_issue, |ui| { let s = with(|st| st.s.clone()); report(&ui, launch::browser(&s, "https://github.com/teslaoruz/cove/issues/new"), "the browser"); });
     cb!(on_side_width, |_ui, w: f32| with(|st| { st.s.sidebar_width = w; save(st); }));
