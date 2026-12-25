@@ -107,7 +107,7 @@ component ProjRow inherits Rectangle {
         fs := FocusScope {
             focus-on-click: false;
             key-pressed(e) => {
-                if e.text == Key.Return || e.text == " " { root.open(); return accept; }
+                if e.text == Key.Return || e.text == " " { if e.modifiers.shift { root.start(); } else { root.open(); } return accept; }
                 reject
             }
         }
@@ -398,6 +398,20 @@ export component AppWindow inherits Window {
     in property <[string]> hidden;
     in property <string> vault;
     in property <string> os-keys;
+    in-out property <bool> help-open;
+    property <[{key: string, what: string}]> keys-list: [
+        { key: "Ctrl /", what: "This list of keys" },
+        { key: "Ctrl K", what: "Find a project, session or command" },
+        { key: "Ctrl 1, 2, 3", what: "Today, All projects, Activity" },
+        { key: "Alt 1 to 8", what: "A project from the sidebar's Recent" },
+        { key: "Ctrl F or /", what: "To the page's own field" },
+        { key: "Enter / Shift Enter", what: "Open a project / continue its session" },
+        { key: "Shift Enter", what: "A new line in what you ask" },
+        { key: "In a call", what: "Space interrupts, M mutes, Esc ends it" },
+        { key: "Ctrl B", what: "Show or hide the sidebar" },
+        { key: "Ctrl + − 0", what: "Zoom" },
+        { key: "Esc", what: "Stop, clear, go back to Today, close" },
+    ];
     callback set-choice(string, int);
     callback set-flag(string, bool);
     callback set-local-model(string);
@@ -456,7 +470,7 @@ export component AppWindow inherits Window {
     property <length> cw: Math.max(200px, Math.min(820px, body.width - mw - (tight ? 14px + 16px : 26px + 84px)));
     property <bool> talks: page == "today" || page == "chat" || page == "project";
     changed page => { peek = false; sv.content-y = 0; if page == "list" { filter-focus(); } else if !dialog { focus-input(); } }
-    property <bool> dialog: in-call || new-open || pal-open || arrange-open || notice-open || chat-dialog != "";
+    property <bool> dialog: in-call || new-open || pal-open || arrange-open || help-open || notice-open || chat-dialog != "";
     changed dialog => { if !dialog { focus-input(); } } // a closed dialog takes the keyboard focus with it: give it back
 
     out property <bool> at-end: -sv.content-y >= sv.content-height - sv.visible-height - 80px;
@@ -530,6 +544,7 @@ export component AppWindow inherits Window {
             if e.text == "3" { root.go("activity"); return accept; }
             if e.text == "," { root.go("settings"); return accept; }
             if e.text == "k" { open-palette(); return accept; }
+            if e.text == "/" { help-open = true; return accept; }
             if e.text == "f" { if talks { focus-input(); } else { root.go("list"); filter-focus(); } return accept; }
             if e.text == "b" { if narrow { peek = !peek; } else { root.toggle-side(); } return accept; }
             reject
@@ -931,17 +946,7 @@ export component AppWindow inherits Window {
                     }
                     if page == "settings": Entries {
                         mw: mw; cw: Math.min(cw, 620px); narrow: tight; label: "Keys"; lead: 0px;
-                        for k in [
-                            { key: "Ctrl K", what: "Find a project, session or command" },
-                            { key: "Ctrl 1, 2, 3", what: "Today, All projects, Activity" },
-                            { key: "Alt 1 to 8", what: "A project from the sidebar's Recent" },
-                            { key: "Ctrl F or /", what: "To the page's own field" },
-                            { key: "Shift Enter", what: "A new line in what you ask" },
-                            { key: "In a call", what: "Space interrupts, M mutes, Esc ends it" },
-                            { key: "Ctrl B", what: "Show or hide the sidebar" },
-                            { key: "Ctrl + − 0", what: "Zoom" },
-                            { key: "Esc", what: "Stop, clear, go back to Today, close" },
-                        ]: HorizontalLayout {
+                        for k in keys-list: HorizontalLayout {
                             height: 27px;
                             Text { width: tight ? 110px : 146px; text: k.key; color: Theme.ink; vertical-alignment: center; }
                             Text { text: k.what; color: Theme.soft; vertical-alignment: center; overflow: elide; }
@@ -1278,6 +1283,21 @@ export component AppWindow inherits Window {
 
     // ---- Ctrl+K: one box for projects, actions, commands, past sessions and chats
     // Reorder (drag the handle) and show/hide the desk's action cards.
+    if help-open: Dialog {
+        title: "Keyboard shortcuts";
+        w: 540px;
+        close => { help-open = false; }
+        enter => { help-open = false; }
+        VerticalLayout {
+            spacing: 6px;
+            for k in keys-list: HorizontalLayout {
+                height: 27px;
+                Text { width: 164px; text: k.key; color: Theme.ink; vertical-alignment: center; }
+                Text { text: k.what; color: Theme.soft; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            }
+        }
+    }
+
     if arrange-open: Rectangle {
         background: Theme.scrim;
         TouchArea { clicked => { arrange-open = false; root.arrange-done(); } }
